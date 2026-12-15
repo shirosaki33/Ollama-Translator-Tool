@@ -1,0 +1,17 @@
+
+# Tags de acao/tom das opcoes de dialogo: sempre verbo no infinitivo
+[Flirt] = [Flertar]
+[Flirt.] = [Flertar.]
+[Lie] = [Mentir]
+[Lie.] = [Mentir.]
+[Attack] = [Atacar]
+[Force Persuade] = [Persuadir pela Força]
+[Refuse Quest] = [Recusar Missão]
+[Tease] = [Provocar]
+[Cheat] = [Trapacear]
+[Reject Companion] = [Rejeitar Companheiro]
+[Whisper] = [Sussurrar]
+
+# Termos de jogo
+Weekly = Semanal
+Daily = Diário (masculino) ou Diária (feminino): concorde com o gênero da palavra que acompanha, ex. Daily Area = Área Diária, Daily Objectives = Objetivos Diários, Daily Mission = Missão Diária

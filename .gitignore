@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+exports/
+_to_delete/
+launcher.settings

@@ -1,0 +1,398 @@
+# -*- coding: utf-8 -*-
+"""SWTOR Ponte - editor de traducoes: ingles | portugues lado a lado, com busca, filtros e salvar.
+Janela aberta pelo botao 'Edit translations...' da interface (ponte_ollama.py)."""
+import os, re, html, sqlite3, threading, collections, math, queue
+import tkinter as tk
+from tkinter import ttk, messagebox
+import ponte_core as core
+
+MANUAIS = os.path.join(core.DADOS, 'editados_manual.txt')       # editadas por voce (o Ollama nao mexe mais)
+BANCO_IMP = os.path.join(core.DADOS, 'banco_importados.txt')    # vindas do banco translate_pt.db3 (sem revisao)
+DB_CAMINHOS = [os.path.join(core.AQUI, 'baixados', 'SWToR', 'translate_pt.db3'),
+               os.path.join(core.AQUI, 'translate_pt.db3')]
+FILTROS = ['All lines', 'Untranslated', 'Translated', 'Has short version', 'Think queue (bad short lines)',
+           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)']
+RE_TAG = re.compile(r'^\s*\[[^\]]{1,60}\]')
+TODOS = '(all files)'
+
+
+def _ler_ids(caminho):
+    s = set()
+    if os.path.isfile(caminho):
+        with open(caminho, 'r', encoding='ascii', errors='ignore') as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln.isdigit(): s.add(int(ln))
+    return s
+
+
+def _anexar_ids(caminho, ids):
+    if not ids: return
+    os.makedirs(os.path.dirname(caminho), exist_ok=True)
+    with open(caminho, 'a', encoding='ascii', newline='\n') as f:
+        f.write(''.join('%d\n' % u for u in sorted(ids)))
+
+
+def achar_banco():
+    for c in DB_CAMINHOS:
+        if os.path.isfile(c): return c
+    return None
+
+
+class Editor:
+    def __init__(self, root, ol, log=print):
+        self.ol, self.log, self.root = ol, log, root
+        if not os.path.isdir(core.ORIG):
+            messagebox.showerror('Edit translations', 'Folder texto_original not found. Run "Unpack game text" first.'); return
+        self.cache = {}                    # nome -> dict(linhas, orig, idx, existe)
+        self.feitos = ol.carregar_feitos()
+        self.manual = _ler_ids(MANUAIS); self.banco = _ler_ids(BANCO_IMP) - self.manual
+        self.curtas = {u: core.esc(t) for u, t in core.ler_curtas().items()}
+        self.fila = ol.ler_fila_think() or set()
+        self.db = achar_banco(); self.sug = {}
+        self.itens = []; self.pag = 0; self.linhas_ui = []; self.sujo = False
+        self.arqs = {}
+        for n in ol.nomes_origem(): self.arqs.setdefault(ol.categoria_de(n), []).append(n)
+        self.cats = [c for c in ol.ORDEM if c in self.arqs]
+        top = self.top = tk.Toplevel(root); top.title('Edit translations'); top.geometry('1380x780')
+        top.protocol('WM_DELETE_WINDOW', self.fechar)
+        self.v_cat = tk.StringVar(value=self.cats[0] if self.cats else ''); self.v_arq = tk.StringVar(value=TODOS)
+        self.v_filtro = tk.StringVar(value=FILTROS[0]); self.v_busca = tk.StringVar(); self.v_lado = tk.StringVar(value='en')
+        self.v_tam = tk.IntVar(value=20); self.v_db = tk.BooleanVar(value=False)
+        f1 = ttk.Frame(top); f1.pack(fill='x', padx=8, pady=(8, 2))
+        ttk.Label(f1, text='Part:').pack(side='left')
+        cb = ttk.Combobox(f1, textvariable=self.v_cat, values=self.cats, width=12, state='readonly'); cb.pack(side='left', padx=4)
+        cb.bind('<<ComboboxSelected>>', lambda e: self.trocou_cat())
+        ttk.Label(f1, text='File:').pack(side='left', padx=(8, 0))
+        self.cb_arq = ttk.Combobox(f1, textvariable=self.v_arq, width=22, state='readonly'); self.cb_arq.pack(side='left', padx=4)
+        self.cb_arq.bind('<<ComboboxSelected>>', lambda e: self.recarregar())
+        ttk.Label(f1, text='Show:').pack(side='left', padx=(8, 0))
+        cf = ttk.Combobox(f1, textvariable=self.v_filtro, values=FILTROS, width=28, state='readonly'); cf.pack(side='left', padx=4)
+        cf.bind('<<ComboboxSelected>>', lambda e: self.recarregar())
+        ttk.Label(f1, text='Lines/page:').pack(side='left', padx=(8, 0))
+        sp = ttk.Spinbox(f1, from_=5, to=100, increment=5, textvariable=self.v_tam, width=4, command=self.recarregar); sp.pack(side='left', padx=4)
+        f2 = ttk.Frame(top); f2.pack(fill='x', padx=8, pady=2)
+        ttk.Label(f2, text='Search:').pack(side='left')
+        e = ttk.Entry(f2, textvariable=self.v_busca, width=40); e.pack(side='left', padx=4); e.bind('<Return>', lambda ev: self.recarregar())
+        ttk.Radiobutton(f2, text='in English', variable=self.v_lado, value='en').pack(side='left')
+        ttk.Radiobutton(f2, text='in ' + self.ol.IDIOMA_ATUAL[0], variable=self.v_lado, value='pt').pack(side='left', padx=4)
+        ttk.Button(f2, text='Search', command=self.recarregar).pack(side='left', padx=4)
+        ttk.Button(f2, text='Clear', command=lambda: (self.v_busca.set(''), self.recarregar())).pack(side='left')
+        f3 = ttk.Frame(top); f3.pack(fill='x', padx=8, pady=2)
+        ttk.Button(f3, text='< Prev', command=lambda: self.ir(-1)).pack(side='left')
+        self.l_pag = ttk.Label(f3, text='', width=34, anchor='center'); self.l_pag.pack(side='left', padx=6)
+        ttk.Button(f3, text='Next >', command=lambda: self.ir(1)).pack(side='left')
+        ttk.Button(f3, text='Save page (Ctrl+S)', command=self.salvar).pack(side='left', padx=14)
+        ttk.Button(f3, text='Edit glossary...', command=self.editar_glossario).pack(side='left', padx=4)
+        if self.db:
+            ttk.Checkbutton(f3, text='Show database suggestion', variable=self.v_db, command=self.recarregar).pack(side='left', padx=4)
+            ttk.Button(f3, text='Fill untranslated from database...', command=self.preencher_banco).pack(side='left', padx=4)
+        cab = ttk.Frame(top); cab.pack(fill='x', padx=8)
+        for t, w in (('ID', 11), ('English', 46), (self.ol.IDIOMA_ATUAL[0] + ' (editable)', 46), ('Short version (editable)', 30), ('Info', 20)):
+            ttk.Label(cab, text=t, width=w, anchor='w').pack(side='left')
+        corpo = ttk.Frame(top); corpo.pack(fill='both', expand=True, padx=8, pady=4)
+        self.cv = tk.Canvas(corpo, highlightthickness=0); sb = ttk.Scrollbar(corpo, orient='vertical', command=self.cv.yview)
+        self.cv.configure(yscrollcommand=sb.set); sb.pack(side='right', fill='y'); self.cv.pack(side='left', fill='both', expand=True)
+        self.inner = ttk.Frame(self.cv); self.cv.create_window((0, 0), window=self.inner, anchor='nw')
+        self.inner.bind('<Configure>', lambda ev: self.cv.configure(scrollregion=self.cv.bbox('all')))
+        self.cv.bind_all('<MouseWheel>', lambda ev: self.cv.yview_scroll(int(-ev.delta / 120), 'units') if self.cv.winfo_exists() else None)
+        self.l_st = ttk.Label(top, text='Special markers must stay exactly as in English: \\n  <<1>>  and tags. Edits are marked as reviewed by you.', anchor='w')
+        self.l_st.pack(fill='x', padx=8, pady=(0, 6))
+        top.bind('<Control-s>', lambda ev: self.salvar())
+        self.trocou_cat()
+
+    # ------------------------------------------------------------ dados
+    def arquivo(self, nome):
+        a = self.cache.get(nome)
+        if a: return a
+        ol = self.ol
+        orig_l = ol.ler_arquivo(os.path.join(core.ORIG, nome))
+        cam = os.path.join(core.TRAD, nome); existe = os.path.isfile(cam)
+        linhas = ol.ler_arquivo(cam) if existe else list(orig_l)
+        a = dict(linhas=linhas, orig={l[1]: l[2] for l in orig_l if l[0] == 'U'},
+                 idx={l[1]: i for i, l in enumerate(linhas) if l[0] == 'U'}, existe=existe)
+        self.cache[nome] = a
+        return a
+
+    def pt_de(self, a, u):
+        i = a['idx'].get(u)
+        return a['linhas'][i][2] if i is not None else a['orig'][u]
+
+    def pendente(self, a, u):
+        return u not in self.feitos and self.pt_de(a, u) == a['orig'][u]
+
+    def passa(self, nome, a, u, filtro, busca, lado):
+        en, pt = a['orig'][u], self.pt_de(a, u)
+        if busca and busca not in (en if lado == 'en' else pt).lower(): return False
+        if filtro == FILTROS[1]: return self.pendente(a, u)
+        if filtro == FILTROS[2]: return not self.pendente(a, u)
+        if filtro == FILTROS[3]: return u in self.curtas
+        if filtro == FILTROS[4]: return u in self.fila
+        if filtro == FILTROS[5]: return bool(RE_TAG.match(en))
+        if filtro == FILTROS[6]: return u in self.manual
+        if filtro == FILTROS[7]: return u in self.banco
+        return True
+
+    def trocou_cat(self):
+        c = self.v_cat.get()
+        self.cb_arq['values'] = [TODOS] + self.arqs.get(c, []); self.v_arq.set(TODOS)
+        self.recarregar()
+
+    def recarregar(self, manter=False):
+        if not self.confirmar(): return
+        self.top.config(cursor='watch'); self.top.update_idletasks()
+        c, sel = self.v_cat.get(), self.v_arq.get()
+        nomes = self.arqs.get(c, []) if sel == TODOS else [sel]
+        filtro, busca, lado = self.v_filtro.get(), self.v_busca.get().strip().lower(), self.v_lado.get()
+        itens = []
+        for n in nomes:
+            a = self.arquivo(n)
+            for l in a['linhas']:
+                if l[0] == 'U' and l[1] in a['orig'] and self.passa(n, a, l[1], filtro, busca, lado): itens.append((n, l[1]))
+        self.itens = itens
+        if not manter: self.pag = 0
+        self.mostrar()
+        self.top.config(cursor='')
+
+    def n_pag(self):
+        return max(1, math.ceil(len(self.itens) / max(1, self.v_tam.get())))
+
+    def ir(self, d):
+        if not self.confirmar(): return
+        self.pag = min(max(0, self.pag + d), self.n_pag() - 1); self.mostrar()
+
+    def confirmar(self):
+        if not self.sujo: return True
+        r = messagebox.askyesnocancel('Edit translations', 'This page has unsaved changes. Save them?', parent=self.top)
+        if r is None: return False
+        if r: self.salvar()
+        self.sujo = False
+        return True
+
+    def fechar(self):
+        if not self.confirmar(): return
+        try: self.cv.unbind_all('<MouseWheel>')
+        except Exception: pass
+        self.top.destroy()
+
+    # ------------------------------------------------------------ tela
+    def mostrar(self):
+        for w in self.inner.winfo_children(): w.destroy()
+        self.linhas_ui = []; self.sujo = False
+        tam = max(1, self.v_tam.get()); ini = self.pag * tam
+        pag = self.itens[ini:ini + tam]
+        self.l_pag.config(text='Page %d / %d  (%d lines)' % (self.pag + 1, self.n_pag(), len(self.itens)))
+        sug = self.buscar_sug(pag) if (self.db and self.v_db.get()) else {}
+        for n, u in pag:
+            a = self.arquivo(n); en, pt = a['orig'][u], self.pt_de(a, u)
+            fr = ttk.Frame(self.inner); fr.pack(fill='x', pady=2)
+            h = lambda t: min(10, max(2, math.ceil(len(t) / 44) + 0))
+            ttk.Label(fr, text='U%07d' % u, width=11, anchor='nw').pack(side='left', anchor='n')
+            te = tk.Text(fr, width=46, height=h(en), wrap='word', bg='#f0f0f0', font=('Segoe UI', 10)); te.insert('1.0', en); te.config(state='disabled'); te.pack(side='left', padx=2)
+            tp = tk.Text(fr, width=46, height=max(h(en), h(pt)), wrap='word', font=('Segoe UI', 10), undo=True); tp.insert('1.0', pt)
+            if self.pendente(a, u): tp.config(bg='#fdecec')
+            tp.pack(side='left', padx=2)
+            col = ttk.Frame(fr); col.pack(side='left', padx=2, anchor='n')
+            ts = None
+            if u in self.curtas:
+                ts = tk.Text(col, width=30, height=max(2, h(self.curtas[u])), wrap='word', font=('Segoe UI', 10), undo=True); ts.insert('1.0', self.curtas[u]); ts.pack()
+            else:
+                ttk.Label(col, text='-', width=30).pack()
+            inf = []
+            ben = len(core.unesc(en).encode('utf-8')); bpt = len(core.unesc(pt).encode('utf-8'))
+            inf.append('EN %d B | PT %d B (%+d%%)' % (ben, bpt, round(100 * (bpt - ben) / max(1, ben))))
+            if u in self.curtas: inf.append('short %d B' % len(core.unesc(self.curtas[u]).encode('utf-8')))
+            if self.pendente(a, u): inf.append('UNTRANSLATED')
+            if u in self.manual: inf.append('edited by you')
+            if u in self.banco: inf.append('from database')
+            if u in self.fila: inf.append('think queue')
+            li = ttk.Label(fr, text='\n'.join(inf), width=24, anchor='nw', justify='left'); li.pack(side='left', anchor='n', padx=4)
+            rec = dict(n=n, u=u, en=en, pt=pt, tp=tp, ts=ts, curta=self.curtas.get(u))
+            if u in sug:
+                bs = ttk.Button(fr, text='DB', width=4, command=lambda r=rec, t=sug[u]: self.usar_sug(r, t)); bs.pack(side='left', anchor='n')
+                self.dica(bs, sug[u])
+            tp.bind('<<Modified>>', lambda ev, r=rec: self.mod(r)); 
+            if ts is not None: ts.bind('<<Modified>>', lambda ev, r=rec: self.mod(r, True))
+            tp.edit_modified(False)
+            if ts is not None: ts.edit_modified(False)
+            self.linhas_ui.append(rec)
+        self.cv.yview_moveto(0)
+        self.l_st.config(text='%d line(s) shown.' % len(pag) if pag else 'Nothing to show with this filter/search.')
+
+    def dica(self, w, t):
+        def mostra(ev):
+            tp = tk.Toplevel(w); tp.wm_overrideredirect(True); tp.geometry('+%d+%d' % (ev.x_root + 10, ev.y_root + 10))
+            tk.Label(tp, text=t, justify='left', wraplength=420, background='#ffffe0', relief='solid', borderwidth=1).pack()
+            w._tip = tp
+        def some(ev):
+            t_ = getattr(w, '_tip', None)
+            if t_: t_.destroy(); w._tip = None
+        w.bind('<Enter>', mostra); w.bind('<Leave>', some)
+
+    def mod(self, rec, curta=False):
+        w = rec['ts'] if curta else rec['tp']
+        if w.edit_modified():
+            self.sujo = True; w.config(bg='#fff4cc'); w.edit_modified(False)
+
+    def usar_sug(self, rec, t):
+        rec['tp'].delete('1.0', 'end'); rec['tp'].insert('1.0', t)
+
+    # ------------------------------------------------------------ banco
+    def buscar_sug(self, pag):
+        falta = [self.arquivo(n)['orig'][u] for n, u in pag]
+        pend = [t for t in falta if t not in self.sug]
+        if pend:
+            try:
+                con = sqlite3.connect('file:%s?mode=ro' % self.db.replace('\\', '/'), uri=True); cur = con.cursor()
+                for i in range(0, len(pend), 30):
+                    blk = pend[i:i + 30]
+                    for en, pt in cur.execute('SELECT text_en, text_pt_m FROM Translated WHERE text_en IN (%s)' % ','.join('?' * len(blk)), blk):
+                        self.sug.setdefault(en, html.unescape(pt))
+                con.close()
+            except Exception as e:
+                self.log('Database error: %s' % e)
+            for t in pend: self.sug.setdefault(t, None)
+        return {u: self.sug[self.arquivo(n)['orig'][u]] for n, u in pag if self.sug.get(self.arquivo(n)['orig'][u])}
+
+    def preencher_banco(self):
+        if not self.confirmar(): return
+        c = self.v_cat.get(); ol = self.ol
+        self.l_st.config(text='Scanning the database ...'); self.top.config(cursor='watch'); self.top.update_idletasks()
+        def trab():
+            try:
+                precisa = collections.defaultdict(list)             # ingles -> [(arquivo, uid)]
+                for n in self.arqs.get(c, []):
+                    a = self.arquivo(n)
+                    for u in a['orig']:
+                        if self.pendente(a, u) and a['orig'][u].strip(): precisa[a['orig'][u]].append((n, u))
+                achou = {}
+                con = sqlite3.connect('file:%s?mode=ro' % self.db.replace('\\', '/'), uri=True)
+                for en, pt in con.execute('SELECT text_en, text_pt_m FROM Translated'):
+                    if en in precisa and en not in achou and pt and pt.strip(): achou[en] = html.unescape(pt)
+                con.close()
+                bons, ruins = [], 0
+                for en, pt in achou.items():
+                    if ol.motivo_invalido(en, pt) is None: bons.append((en, pt))
+                    else: ruins += 1
+                nlin = sum(len(precisa[en]) for en, _ in bons)
+                fila_.put(('ok', (c, precisa, bons, nlin, ruins)))
+            except Exception as e:
+                fila_.put(('erro', str(e)))
+        fila_ = queue.Queue()
+        threading.Thread(target=trab, daemon=True).start()
+
+        def espera():                                   # a janela so e tocada pela thread principal
+            try:
+                k, x = fila_.get_nowait()
+            except queue.Empty:
+                self.top.after(150, espera); return
+            if k == 'ok': self.confirmar_preencher(*x)
+            else:
+                self.top.config(cursor=''); messagebox.showerror('Database', x, parent=self.top)
+        self.top.after(150, espera)
+
+    def confirmar_preencher(self, c, precisa, bons, nlin, ruins):
+        self.top.config(cursor='')
+        pend = sum(len(v) for v in precisa.values())
+        if not bons:
+            messagebox.showinfo('Database', 'No untranslated line of this part has a usable translation in the database.', parent=self.top); self.recarregar(True); return
+        if not messagebox.askyesno('Fill untranslated from database',
+                'Part: %s\nUntranslated lines: %d\nWith a usable translation in the database: %d (%d skipped: markers do not match)\n\n'
+                'These lines go in WITHOUT review, as "from database". The database has a lot of machine translation and many\n'
+                'lines in European Portuguese (you can find them with Show > From database and fix them).\n'
+                'Nothing already translated is touched. Continue?' % (c, pend, nlin, ruins), parent=self.top):
+            self.recarregar(True); return
+        ol = self.ol; por_arq = collections.defaultdict(list); novos = set()
+        for en, pt in bons:
+            for n, u in precisa[en]:
+                por_arq[n].append((u, pt)); novos.add(u)
+        for n, lst in por_arq.items():
+            a = self.arquivo(n)
+            if not a['existe']:
+                ol.garantir_copia(n, core.TRAD); a['existe'] = True
+            for u, pt in lst:
+                i = a['idx'][u]; a['linhas'][i] = ('U', u, pt)
+            ol.gravar_arquivo(os.path.join(core.TRAD, n), a['linhas'])
+        _anexar_ids(ol.FEITOS, novos); _anexar_ids(BANCO_IMP, novos)
+        self.feitos |= novos; self.banco |= novos
+        self.log('Filled %d line(s) from the database (%s). They are marked "from database".' % (len(novos), c))
+        messagebox.showinfo('Database', '%d lines filled.' % len(novos), parent=self.top)
+        self.recarregar(True)
+
+    # ------------------------------------------------------------ salvar
+    def salvar(self):
+        ol = self.ol; erros = []; por_arq = collections.defaultdict(list); novos = set(); curtas_novas = {}
+        for r in self.linhas_ui:
+            nv = r['tp'].get('1.0', 'end').rstrip('\n').replace('\r', '').replace('\n', '\\n')
+            if nv != r['pt']:
+                mot = ol.motivo_invalido(r['en'], nv)
+                if mot and not mot.startswith('unexpected length'):
+                    erros.append('U%07d: %s' % (r['u'], mot)); r['tp'].config(bg='#ffd6d6'); continue
+                por_arq[r['n']].append((r['u'], nv)); novos.add(r['u'])
+            if r['ts'] is not None:
+                sv = r['ts'].get('1.0', 'end').rstrip('\n').replace('\r', '').replace('\n', '\\n')
+                if sv != r['curta']:
+                    mot = ol.motivo_invalido(r['en'], sv)
+                    if mot and not mot.startswith('unexpected length'):
+                        erros.append('U%07d (short): %s' % (r['u'], mot)); r['ts'].config(bg='#ffd6d6'); continue
+                    curtas_novas[r['u']] = sv
+        if not por_arq and not curtas_novas and not erros:
+            self.l_st.config(text='Nothing to save.'); self.sujo = False; return
+        for n, lst in por_arq.items():
+            a = self.arquivo(n)
+            if not a['existe']:
+                ol.garantir_copia(n, core.TRAD); a['existe'] = True
+            for u, nv in lst:
+                a['linhas'][a['idx'][u]] = ('U', u, nv)
+            ol.gravar_arquivo(os.path.join(core.TRAD, n), a['linhas'])
+        if curtas_novas:
+            with open(ol.ARQ_CURTAS, 'a', encoding='utf-8', newline='\n') as f:
+                for u, sv in curtas_novas.items(): f.write('U%07d\t%s\n' % (u, sv))
+            self.curtas.update(curtas_novas)
+            ol.fila_think(remover=list(curtas_novas))
+            self.fila -= set(curtas_novas)
+        novos_all = novos | set(curtas_novas)
+        _anexar_ids(ol.FEITOS, novos_all); _anexar_ids(ol.REVISADOS, novos_all); _anexar_ids(MANUAIS, novos_all)
+        self.feitos |= novos_all; self.manual |= novos_all; self.banco -= novos_all
+        self.sujo = False
+        if novos and novos_all:
+            ol.fila_think(remover=list(novos)) if novos & self.fila else None
+            self.fila -= novos
+        msg = 'Saved %d line(s)%s.' % (len(novos), (' and %d short version(s)' % len(curtas_novas)) if curtas_novas else '')
+        if erros:
+            messagebox.showwarning('Edit translations', msg + '\n\nNot saved (fix the red cells):\n' + '\n'.join(erros[:15]), parent=self.top)
+            self.sujo = True
+        self.mostrar() if not erros else self.l_st.config(text=msg + ' %d with errors.' % len(erros))
+        if not erros: self.l_st.config(text=msg)
+
+
+def _editar_glossario(self):
+    """Janela para editar o glossario do idioma de destino atual ('termo = traducao', um por linha)."""
+    ol = self.ol
+    ol.carregar_glossario()                               # garante que o arquivo exista
+    cam = ol.arq_glossario()
+    top = tk.Toplevel(self.root); top.title('Glossary - ' + ol.IDIOMA_ATUAL[0]); top.geometry('720x520'); top.transient(self.root)
+    ttk.Label(top, text='Glossary for %s. One term per line: English term = translation. Lines starting with # are comments.\n'
+                        'Used the next time you click Start / Continue. File: %s' % (ol.IDIOMA_ATUAL[0], cam), justify='left').pack(anchor='w', padx=8, pady=6)
+    fr = ttk.Frame(top); fr.pack(fill='both', expand=True, padx=8)
+    txt = tk.Text(fr, wrap='none', undo=True); sb = ttk.Scrollbar(fr, command=txt.yview); txt.configure(yscrollcommand=sb.set)
+    sb.pack(side='right', fill='y'); txt.pack(side='left', fill='both', expand=True)
+    try:
+        with open(cam, 'r', encoding='utf-8-sig') as f: txt.insert('1.0', f.read())
+    except OSError:
+        pass
+    def salvar_():
+        dados = txt.get('1.0', 'end-1c').rstrip('\n') + '\n'
+        with open(cam, 'w', encoding='utf-8', newline='\n') as f: f.write(dados)
+        self.log('Glossary saved: %s' % cam)
+        top.destroy()
+    fb = ttk.Frame(top); fb.pack(pady=8)
+    ttk.Button(fb, text='Save', command=salvar_).pack(side='left', padx=6)
+    ttk.Button(fb, text='Cancel', command=top.destroy).pack(side='left', padx=6)
+
+
+Editor.editar_glossario = _editar_glossario
+
+
+def abrir(root, ol, log=print):
+    return Editor(root, ol, log)
