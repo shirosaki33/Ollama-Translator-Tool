@@ -184,7 +184,7 @@ def liberar_modelos(cfg, log=print):
     """Tira da memoria (RAM/VRAM) os modelos carregados em cada PC usado, para o Ollama nao ficar segurando o computador."""
     urls = list(dict.fromkeys([u for u in [cfg.get('url')] + list(cfg.get('candidatos') or []) + list(cfg.get('urls') or []) if u]))
     for u in urls:
-        try: ps = http(u, '/api/ps', timeout=4).get('models') or []
+        try: ps = http(u, '/api/ps', timeout=2).get('models') or []
         except Exception: continue
         for m in ps:
             nome = m.get('model') or m.get('name')
@@ -2839,12 +2839,23 @@ def gui():
             return
         try: guardar()
         except Exception: pass
-        try:
-            t_ = threading.Thread(target=lambda: liberar_modelos(dict(url=local_url(), candidatos=calc_ativos() + [url_de(p_) for p_ in pcs if url_de(p_)]), lambda m: None), daemon=True)
-            t_.start(); t_.join(10)
-            parar_servidores_proprios()
-        except Exception: pass
-        root.destroy()
+        parar.set()
+        try: urls_ = list(dict.fromkeys(calc_ativos() + [url_de(p_) for p_ in pcs if url_de(p_)]))   # le a tela AQUI (so a thread da tela pode)
+        except Exception: urls_ = []
+        def limpar():
+            try: liberar_modelos(dict(url=local_url_str, candidatos=urls_), lambda m: None)
+            except Exception: pass
+            try: parar_servidores_proprios()
+            except Exception: pass
+        local_url_str = local_url()
+        t_ = threading.Thread(target=limpar, daemon=True); t_.start()
+        def terminar(n=0):
+            if t_.is_alive() and n < 40:             # espera no maximo ~4 s sem travar a janela
+                root.after(100, lambda: terminar(n + 1)); return
+            try: root.destroy()
+            except Exception: pass
+            os._exit(0)                              # nao deixa thread de tarefa segurando o terminal
+        terminar()
     root.protocol('WM_DELETE_WINDOW', fechar)
     root.mainloop()
 
