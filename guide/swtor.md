@@ -9,6 +9,7 @@ Translates the game's text with Ollama and writes it back into the game's text f
 2. Pick **Translate to** (any language; Brazilian Portuguese has a ready glossary). The **Repack to** language is detected from the game folder: the tool writes over the text file of the language you have installed (English, French or German).
 3. Set the **Ollama address** (default `127.0.0.1:11434`) and the **Model**, then click **Refresh list**. Extra PCs running Ollama can be added and enabled at any time to split the work.
 4. Choose the parts to translate: dialogues, missions, items, abilities, codex, achievements, general / UI, NPCs.
+   **Keep names in English** (abilities, items, achievements, codex): only the descriptions are translated and the names stay as in the game. It is applied at Unpack, Check game update and Repack, so it also works on text you already translated.
 5. Click **Backup original** (copies the game text file to `.backup`; it is renewed automatically after a game update), then **Unpack game text**.
 6. Click **Start / Continue**. Progress is saved continuously; stop and resume whenever you want. Lines that fail validation are retried and listed in `data\swtor\dados\ollama_falhas.txt`.
 7. **Review...** (optional):

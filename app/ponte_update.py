@@ -27,6 +27,7 @@ def extrair(caminho, cats=None, so_com_letras=True, log=print):
     core._zstd()
     cats = set(cats or core.CAT_NOMES.keys())
     uid_de, textos, uid_cat, tabelas = {}, [], [], []
+    manter_cats = core.manter_nomes()
     with open(caminho, 'rb') as f:
         slots = core.ler_tabela(f)
         for s in slots:
@@ -37,9 +38,10 @@ def extrair(caminho, cats=None, so_com_letras=True, log=print):
             hx = '%016x' % s['h']
             cat = core.classificar(hx, metas)
             uids = []
-            for t in txts:
+            nomes_ing = cat in manter_cats
+            for j_, t in enumerate(txts):
                 u = -1
-                if cat in cats and t:
+                if cat in cats and t and not (nomes_ing and core.eh_nome(metas[j_])):
                     tx = t.decode('utf-8')
                     if (not so_com_letras) or any(c.isalpha() for c in tx):
                         u = uid_de.get(tx)

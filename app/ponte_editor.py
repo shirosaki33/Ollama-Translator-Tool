@@ -54,14 +54,17 @@ class Editor:
         self.arqs = {}
         for n in ol.nomes_origem(): self.arqs.setdefault(ol.categoria_de(n), []).append(n)
         self.cats = [c for c in ol.ORDEM if c in self.arqs]
+        self.rot = dict(conversas='Dialogues', missoes='Missions', geral='General / UI', codex='Codex', conquistas='Achievements',
+                        npcs='NPCs', habilidades='Abilities', itens='Items', todos='All texts', texto='Text files')
+        self.rev = {self.rot.get(c, c): c for c in self.cats}
         top = self.top = tk.Toplevel(root); top.title('Edit translations'); top.geometry('1380x780')
         top.protocol('WM_DELETE_WINDOW', self.fechar)
-        self.v_cat = tk.StringVar(value=self.cats[0] if self.cats else ''); self.v_arq = tk.StringVar(value=TODOS)
+        self.v_cat = tk.StringVar(value=self.rot.get(self.cats[0], self.cats[0]) if self.cats else ''); self.v_arq = tk.StringVar(value=TODOS)
         self.v_filtro = tk.StringVar(value=FILTROS[0]); self.v_busca = tk.StringVar(); self.v_lado = tk.StringVar(value='en')
         self.v_tam = tk.IntVar(value=20); self.v_db = tk.BooleanVar(value=False)
         f1 = ttk.Frame(top); f1.pack(fill='x', padx=8, pady=(8, 2))
         ttk.Label(f1, text='Part:').pack(side='left')
-        cb = ttk.Combobox(f1, textvariable=self.v_cat, values=self.cats, width=12, state='readonly'); cb.pack(side='left', padx=4)
+        cb = ttk.Combobox(f1, textvariable=self.v_cat, values=[self.rot.get(c, c) for c in self.cats], width=14, state='readonly'); cb.pack(side='left', padx=4)
         cb.bind('<<ComboboxSelected>>', lambda e: self.trocou_cat())
         ttk.Label(f1, text='File:').pack(side='left', padx=(8, 0))
         self.cb_arq = ttk.Combobox(f1, textvariable=self.v_arq, width=22, state='readonly'); self.cb_arq.pack(side='left', padx=4)
@@ -134,14 +137,14 @@ class Editor:
         return True
 
     def trocou_cat(self):
-        c = self.v_cat.get()
+        c = self.rev.get(self.v_cat.get(), self.v_cat.get())
         self.cb_arq['values'] = [TODOS] + self.arqs.get(c, []); self.v_arq.set(TODOS)
         self.recarregar()
 
     def recarregar(self, manter=False):
         if not self.confirmar(): return
         self.top.config(cursor='watch'); self.top.update_idletasks()
-        c, sel = self.v_cat.get(), self.v_arq.get()
+        c, sel = self.rev.get(self.v_cat.get(), self.v_cat.get()), self.v_arq.get()
         nomes = self.arqs.get(c, []) if sel == TODOS else [sel]
         filtro, busca, lado = self.v_filtro.get(), self.v_busca.get().strip().lower(), self.v_lado.get()
         itens = []
@@ -256,7 +259,7 @@ class Editor:
 
     def preencher_banco(self):
         if not self.confirmar(): return
-        c = self.v_cat.get(); ol = self.ol
+        c = self.rev.get(self.v_cat.get(), self.v_cat.get()); ol = self.ol
         self.l_st.config(text='Scanning the database ...'); self.top.config(cursor='watch'); self.top.update_idletasks()
         def trab():
             try:

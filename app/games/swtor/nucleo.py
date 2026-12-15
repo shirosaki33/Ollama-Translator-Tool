@@ -175,6 +175,32 @@ def classificar(hash_hex, metas):
     return 'geral'
 
 
+# ---------------------------------------------------------------- manter nomes em ingles
+MANTER_ARQ = os.path.join(DADOS, 'manter_nomes.json')
+MANTER_PADRAO = ['habilidades', 'itens', 'conquistas']
+CATS_COM_NOME = [('habilidades', 'Abilities'), ('itens', 'Items'), ('conquistas', 'Achievements'), ('codex', 'Codex')]
+
+
+def manter_nomes():
+    """Categorias em que o NOME (campo 0 de cada entrada) fica em ingles; so a descricao e traduzida."""
+    try:
+        with open(MANTER_ARQ, 'r', encoding='utf-8') as f:
+            return set(json.load(f))
+    except Exception:
+        return set(MANTER_PADRAO)
+
+
+def salvar_manter_nomes(cats):
+    os.makedirs(DADOS, exist_ok=True)
+    with open(MANTER_ARQ, 'w', encoding='utf-8') as f:
+        json.dump(sorted(cats), f)
+
+
+def eh_nome(meta):
+    """O 1o campo (2 bytes) de cada entrada: 0 = nome, 1 = descricao, outros = textos extras."""
+    return struct.unpack_from('<H', meta, 0)[0] == 0
+
+
 # ---------------------------------------------------------------- escape de linhas
 def esc(s):
     return s.replace('\\', '\\\\').replace('\t', '\\t').replace('\r', '\\r').replace('\n', '\\n')
@@ -298,6 +324,7 @@ def desempacotar(modo='split', max_textos=1000, max_chars=40000, cats=None,
     cats = set(cats or CAT_NOMES.keys())
     _zstd()
     uid_de = {}
+    manter_cats = manter_nomes()
     textos, uid_cat = [], []
     tors_man = []
     total_tabs = 0
@@ -318,9 +345,10 @@ def desempacotar(modo='split', max_textos=1000, max_chars=40000, cats=None,
                 hx = '%016x' % s['h']
                 cat = classificar(hx, metas)
                 uids = []
-                for t in txts:
+                nomes_ing = manter_nomes() if cat in manter_cats else ()
+                for j_, t in enumerate(txts):
                     u = -1
-                    if cat in cats and t:
+                    if cat in cats and t and not (nomes_ing and eh_nome(metas[j_])):
                         tx = t.decode('utf-8')
                         if (not so_com_letras) or any(c.isalpha() for c in tx):
                             u = uid_de.get(tx)
@@ -647,6 +675,7 @@ def empacotar(pasta_trad=None, validar=True, forcar=False, assets=None, log=prin
     saida_dir: se informado, o arquivo pronto e gravado ali (nome do jogo) e o jogo NAO e alterado (usado pelo export em zip)."""
     if saida_dir: anexar = True; forcar = True
     zs = _zstd()
+    manter_cats = manter_nomes()
     pasta_trad = pasta_trad or TRAD
     ingles_resto = bool(ingles_resto) and idioma != 'en-us'   # opcional: no arquivo de outro idioma, o que nao foi traduzido volta para o ingles
     cats = set(cats) if cats else set(CAT_NOMES.keys())
@@ -745,7 +774,8 @@ def empacotar(pasta_trad=None, validar=True, forcar=False, assets=None, log=prin
                             orig = txts[j].decode('utf-8')
                         if u < 0:
                             continue
-                        if usa_trad and u in trad:
+                        pular_nome = t['cat'] in manter_cats and eh_nome(metas[j])      # nome fica em ingles
+                        if usa_trad and u in trad and not pular_nome:
                             novo = trad[u]
                         elif outro and ingles_resto:
                             novo = orig                      # sem traducao: texto em ingles no lugar do idioma do arquivo
