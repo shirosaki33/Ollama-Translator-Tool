@@ -182,7 +182,7 @@ CATS_COM_NOME = [('habilidades', 'Abilities'), ('itens', 'Items'), ('conquistas'
 
 
 def manter_nomes():
-    """Categorias em que o NOME (campo 0 de cada entrada) fica em ingles; so a descricao e traduzida."""
+    """Categorias em que o NOME (campo 0 de cada entrada) fica no original; so a descricao e traduzida."""
     try:
         with open(MANTER_ARQ, 'r', encoding='utf-8') as f:
             return set(json.load(f))

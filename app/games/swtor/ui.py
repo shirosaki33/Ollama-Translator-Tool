@@ -24,17 +24,17 @@ def montar_painel(tk, ttk, topo, base, salvo, ordem, pad):
     fc = ttk.Frame(fp); fc.grid(row=0, column=1, sticky='w', padx=6, pady=3)
     for i_, (c_, var_) in enumerate(v['cats_sel'].items()):
         ttk.Checkbutton(fc, text=ROT_CAT.get(c_, c_), variable=var_).grid(row=i_ // 4, column=i_ % 4, sticky='w', padx=(0, 14))
-    # nomes que ficam em ingles (so a descricao e traduzida)
+    # nomes originais (so a descricao e traduzida) (so a descricao e traduzida)
     from . import nucleo as core0
     fn_ = ttk.Frame(topo); fn_.pack(fill='x', **pad)
-    ttk.Label(fn_, text='Keep names in English:').pack(side='left')
+    ttk.Label(fn_, text='Keep original names:').pack(side='left')
     ativos_ = core0.manter_nomes(); nome_vars = {}
     def gravar_nomes(*_):
         core0.salvar_manter_nomes([c_ for c_, vr_ in nome_vars.items() if vr_.get()])
     for c_, rot_ in core0.CATS_COM_NOME:
         nome_vars[c_] = tk.BooleanVar(value=(c_ in ativos_)); nome_vars[c_].trace_add('write', gravar_nomes)
         ttk.Checkbutton(fn_, text=rot_, variable=nome_vars[c_]).pack(side='left', padx=8)
-    ttk.Label(fn_, text='(only the descriptions are translated; applied at Unpack, Check game update and Repack)').pack(side='left', padx=6)
+    ttk.Label(fn_, text='(names stay as in the game, only descriptions are translated; applied at Unpack, Check game update and Repack)').pack(side='left', padx=6)
     # pendencias e botoes de acao
     w['lpend'] = ttk.Label(topo, text='Pending: ...'); w['lpend'].pack(anchor='w', **pad)
     fb = ttk.Frame(topo); fb.pack(fill='x', **pad)
