@@ -525,6 +525,29 @@ def montar_system_rev(cfg, trecho=''):
     return s
 
 
+PROMPT_JOGO = getattr(JOGO, 'PROMPT', 'Star Wars: The Old Republic (dialogue, quests, UI)')
+GENERICO = bool(getattr(JOGO, 'GENERICO', False))        # modulo que nao e um jogo (ex.: Bulk text files)
+
+
+def _com_jogo(f):
+    """Troca, nos prompts, o nome do jogo pelo do modulo ativo (e tira o jeito 'video game' nos modulos genericos)."""
+    def g(*a, **k):
+        r = f(*a, **k)
+        if PROMPT_JOGO != 'Star Wars: The Old Republic (dialogue, quests, UI)':
+            r = r.replace('Star Wars: The Old Republic (dialogue, quests, UI)', PROMPT_JOGO).replace('Star Wars: The Old Republic', PROMPT_JOGO)
+        if GENERICO:
+            r = (r.replace('a professional video game localizer', 'a professional translator').replace('the in-game text of', 'the text of')
+                  .replace('a senior game localization reviewer for', 'a senior translation reviewer for')
+                  .replace('Keep proper names (characters, planets, ships, organizations)', 'Keep proper names')
+                  .replace('fits spoken dialogue and game UI', 'fits the context'))
+        return r
+    return g
+
+
+montar_system = _com_jogo(montar_system)
+montar_system_rev = _com_jogo(montar_system_rev)
+
+
 def _rev_core(cfg, itens, ok, parar):
     """-> (novo, houve_resposta). itens: [(idx, uid, orig)]; ok: {idx: traducao}"""
     sel = [(k + 1, it) for k, it in enumerate(itens) if it[0] in ok]
@@ -2382,7 +2405,7 @@ def gui():
     cb_jogo.set(SEL_JOGO); cb_jogo.grid(row=0, column=1, columnspan=3, padx=6, sticky='w')
     fr_jogo.columnconfigure(1, weight=1)
     fr_raiz = ttk.Frame(root)                     # so aparece com um jogo ativo
-    ttk.Label(fr_raiz, text='Game folder or .exe:').grid(row=0, column=0, sticky='w', pady=2)
+    lbl_rot_raiz = ttk.Label(fr_raiz, text='Game folder or .exe:'); lbl_rot_raiz.grid(row=0, column=0, sticky='w', pady=2)
     raiz_var = tk.StringVar(value=getattr(core, 'RAIZ', ''))
     ttk.Entry(fr_raiz, textvariable=raiz_var, width=52).grid(row=0, column=1, padx=6, sticky='ew')
     bt_pasta = ttk.Button(fr_raiz, text='Folder...'); bt_pasta.grid(row=0, column=2, padx=2)
@@ -2394,7 +2417,7 @@ def gui():
         t = raiz_var.get().strip()
         try:
             r = core.definir_raiz(t) if t else core.RAIZ
-            lbl_raiz.configure(text='OK: %s' % r)
+            lbl_raiz.configure(text=('OK: %s' % r) if r else 'Not set yet: choose the folder.')
             if painel.get('idioma'): painel['idioma']()
             if t and r != t: raiz_var.set(r)
             return True
@@ -2731,6 +2754,11 @@ def gui():
         bt_edt.configure(command=editar_); bt_rev.configure(command=revisar_); bt_all.configure(command=tudo)
         bt_bak.configure(command=backup_original); bt_unp.configure(command=extrair_textos)
         bt_res.configure(command=restaurar_original); bt_rep.configure(command=instalar); bt_btr.configure(command=guardar_traducao); bt_mod.configure(command=modificar_zip)
+        ctx_modulo = dict(passo=passo_jogo, log=log, core=core, root=root, guardar=guardar, messagebox=messagebox)
+        for k_, fn_ in (pj.get('comandos') or {}).items():      # acoes proprias do modulo (ex.: Bulk text files)
+            wj[k_].configure(command=(lambda f=fn_: f(ctx_modulo)))
+        if pj.get('rotulo_raiz'): lbl_rot_raiz.configure(text=pj['rotulo_raiz'])
+        if pj.get('sem_exe'): bt_exe.grid_remove()
         painel['bts'] = [bt_ini, bt_rev, bt_edt, bt_all, bt_bak, bt_unp, bt_res, bt_rep, bt_btr, bt_mod]
         ocupados.extend(painel['bts'])
         painel['ativo'] = True
@@ -2745,7 +2773,7 @@ def gui():
             if b in ocupados: ocupados.remove(b)
         for fr in (painel_jogo, base_jogo):
             for w_ in fr.winfo_children(): w_.destroy()
-        fr_raiz.pack_forget()
+        fr_raiz.pack_forget(); lbl_rot_raiz.configure(text="Game folder or .exe:"); bt_exe.grid()
         lpend = bt_par = bt_ini = bt_all = bt_rev = bt_edt = bt_bak = bt_unp = bt_res = bt_rep = bt_btr = bt_mod = None
         painel['bts'] = []; painel['ativo'] = False; painel['idioma'] = None
 
