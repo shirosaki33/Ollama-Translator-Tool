@@ -178,7 +178,7 @@ def classificar(hash_hex, metas):
 # ---------------------------------------------------------------- manter nomes em ingles
 MANTER_ARQ = os.path.join(DADOS, 'manter_nomes.json')
 MANTER_PADRAO = ['habilidades', 'conquistas']
-CATS_COM_NOME = [('habilidades', 'Abilities'), ('itens', 'Items'), ('conquistas', 'Achievements'), ('codex', 'Codex')]
+CATS_COM_NOME = [('habilidades', 'Abilities'), ('itens', 'Items'), ('conquistas', 'Achievements'), ('codex', 'Codex'), ('geral', 'General / UI')]
 
 
 def manter_nomes():
