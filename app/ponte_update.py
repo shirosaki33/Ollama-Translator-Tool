@@ -38,10 +38,10 @@ def extrair(caminho, cats=None, so_com_letras=True, log=print):
             hx = '%016x' % s['h']
             cat = core.classificar(hx, metas)
             uids = []
-            nomes_ing = cat in manter_cats
+            marc = core.marcar_nomes(cat, metas, txts) if cat in manter_cats else None
             for j_, t in enumerate(txts):
                 u = -1
-                if cat in cats and t and not (nomes_ing and core.eh_nome(metas[j_])):
+                if cat in cats and t and not (marc and marc[j_]):
                     tx = t.decode('utf-8')
                     if (not so_com_letras) or any(c.isalpha() for c in tx):
                         u = uid_de.get(tx)

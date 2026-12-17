@@ -201,6 +201,22 @@ def eh_nome(meta):
     return struct.unpack_from('<H', meta, 0)[0] == 0
 
 
+def marcar_nomes(cat, metas, txts):
+    """Lista de bool (um por entrada): True = e um NOME/rotulo (fica no original quando 'Keep original names' esta ligado).
+    Tabelas de registro (itens, habilidades ...): campo 0. Em 'geral' ha tambem tabelas de lista de textos da interface
+    (cada entrada tem um indice proprio no campo): ali nome = rotulo curto (ate 3 palavras, sem pontuacao de frase)."""
+    campos = [struct.unpack_from('<H', m, 0)[0] for m in metas]
+    lista = cat == 'geral' and len(campos) >= 5 and len(set(campos)) / len(campos) > 0.5
+    r = []
+    for c, t in zip(campos, txts):
+        if lista:
+            s = t.decode('utf-8', 'replace').strip()
+            r.append(bool(s) and len(s) <= 30 and len(s.split()) <= 3 and not s.endswith(('.', '!', '?', ':', ';')))
+        else:
+            r.append(c == 0)
+    return r
+
+
 # ---------------------------------------------------------------- escape de linhas
 def esc(s):
     return s.replace('\\', '\\\\').replace('\t', '\\t').replace('\r', '\\r').replace('\n', '\\n')
@@ -345,10 +361,10 @@ def desempacotar(modo='split', max_textos=1000, max_chars=40000, cats=None,
                 hx = '%016x' % s['h']
                 cat = classificar(hx, metas)
                 uids = []
-                nomes_ing = manter_nomes() if cat in manter_cats else ()
+                marc = marcar_nomes(cat, metas, txts) if cat in manter_cats else None
                 for j_, t in enumerate(txts):
                     u = -1
-                    if cat in cats and t and not (nomes_ing and eh_nome(metas[j_])):
+                    if cat in cats and t and not (marc and marc[j_]):
                         tx = t.decode('utf-8')
                         if (not so_com_letras) or any(c.isalpha() for c in tx):
                             u = uid_de.get(tx)
@@ -761,6 +777,7 @@ def empacotar(pasta_trad=None, validar=True, forcar=False, assets=None, log=prin
                     if p is None or (not outro and (len(p[1]) != t['n'] or assinatura(p[1]) != t['sig'])):
                         raise PonteErro('Table %s does not match the manifest. Run UNPACK again.' % t['hash'])
                     cab7, metas, txts = p
+                    marc_ = marcar_nomes(t['cat'], metas, txts) if t['cat'] in manter_cats else None
                     cand = []
                     for j in range(len(metas)):
                         if outro:
@@ -774,7 +791,7 @@ def empacotar(pasta_trad=None, validar=True, forcar=False, assets=None, log=prin
                             orig = txts[j].decode('utf-8')
                         if u < 0:
                             continue
-                        pular_nome = t['cat'] in manter_cats and eh_nome(metas[j])      # nome fica em ingles
+                        pular_nome = bool(marc_ and marc_[j])      # nome fica no original
                         if usa_trad and u in trad and not pular_nome:
                             novo = trad[u]
                         elif outro and ingles_resto:
