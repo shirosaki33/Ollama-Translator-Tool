@@ -591,6 +591,60 @@ AUTO_REFRESH = 300            # segundos entre reconstrucoes do glossario automa
 _auto_lock = threading.Lock()
 
 
+AUTO_MANUAL = os.path.join(core.DADOS, 'glossario_auto_manual.txt')       # termos que o usuario escreveu/mudou (vencem o aprendizado)
+AUTO_IGNORAR = os.path.join(core.DADOS, 'glossario_auto_ignorar.txt')     # termos que o usuario apagou (nao aprende de novo)
+
+
+def _ler_pares(caminho):
+    d = {}
+    try:
+        with open(caminho, 'r', encoding='utf-8-sig') as f:
+            for ln in f.read().split('\n'):
+                ln = ln.split('\t#')[0].strip()
+                if ln and not ln.startswith('#') and '=' in ln:
+                    a, b = ln.split('=', 1)
+                    if a.strip() and b.strip(): d[a.strip()] = b.strip()
+    except OSError:
+        pass
+    return d
+
+
+def ler_auto_manual(): return _ler_pares(AUTO_MANUAL)
+
+
+def ler_auto_ignorar():
+    try:
+        with open(AUTO_IGNORAR, 'r', encoding='utf-8') as f: return {l.strip() for l in f if l.strip()}
+    except OSError:
+        return set()
+
+
+def auto_texto():
+    """Texto para a janela 'Auto glossary' (termo = traducao, um por linha)."""
+    d = _ler_pares(AUTO_GLOSS)
+    return ''.join('%s = %s\n' % (o, t) for o, t in sorted(d.items()))
+
+
+def auto_salvar(texto):
+    """Grava o que o usuario deixou na janela: linhas novas/alteradas viram 'manual'; linhas apagadas nao sao aprendidas de novo."""
+    novo = {}
+    for ln in texto.split('\n'):
+        ln = ln.strip()
+        if ln and not ln.startswith('#') and '=' in ln:
+            a, b = ln.split('=', 1)
+            if a.strip() and b.strip(): novo[a.strip()] = b.strip()
+    antes = _ler_pares(AUTO_GLOSS); man = ler_auto_manual(); ign = ler_auto_ignorar()
+    for o in antes:
+        if o not in novo: ign.add(o); man.pop(o, None)
+    for o, t in novo.items():
+        if antes.get(o) != t or o in man: man[o] = t
+        ign.discard(o)
+    os.makedirs(core.DADOS, exist_ok=True)
+    with open(AUTO_MANUAL, 'w', encoding='utf-8', newline='\n') as f: f.write(''.join('%s = %s\n' % x for x in sorted(man.items())))
+    with open(AUTO_IGNORAR, 'w', encoding='utf-8', newline='\n') as f: f.write(''.join('%s\n' % x for x in sorted(ign)))
+    return len(novo)
+
+
 def construir_glossario_auto(cfg, log=print):
     """Aprende, com o que ja foi traduzido, os termos curtos que sempre ficaram iguais (>= 3 vezes, >= 70% com a mesma traducao).
     So usa termos que vale a pena lembrar dentro de frases: expressoes com varias palavras Capitalizadas, ou nome proprio
@@ -617,11 +671,22 @@ def construir_glossario_auto(cfg, log=print):
             multi.setdefault(m.group(0), []).append((o, t)); achados.append((o, t, k))
         elif len(o) >= 6 and o[:1].isupper() and o[1:].islower() and t != o:
             uma[o] = t; achados.append((o, t, k))
+    ign, man = ler_auto_ignorar(), ler_auto_manual()          # o que o usuario apagou / escreveu na janela "Auto glossary" do Editor
+    achados = [(o, t, k) for (o, t, k) in achados if o not in ign and o not in man] + [(o, t, 0) for o, t in man.items()]
+    multi, uma = {}, {}
+    for o, t, k in achados:
+        pal = o.split()
+        if len(pal) >= 2:
+            m = RE_PAL.match(pal[0])
+            if m: multi.setdefault(m.group(0), []).append((o, t))
+        else:
+            uma[o] = t
     try:
         os.makedirs(core.DADOS, exist_ok=True)
         with open(AUTO_GLOSS, 'w', encoding='utf-8', newline='\n') as f:
-            f.write('# Learned automatically from the translations already done (used when "Auto glossary" is on). Not edited by hand.\n')
-            for o, t, k in sorted(achados): f.write('%s = %s\t# %d times\n' % (o, t, k))
+            f.write('# Learned automatically from the translations already done (used when "Auto glossary" is on).\n'
+                    '# Edit it in Edit translations > Auto glossary...: your changes are kept (they are not overwritten).\n')
+            for o, t, k in sorted(achados): f.write('%s = %s\t# %s\n' % (o, t, ('%d times' % k) if k else 'manual'))
     except OSError:
         pass
     cfg['auto_t'] = time.time()

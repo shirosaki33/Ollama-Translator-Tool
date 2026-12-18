@@ -87,6 +87,7 @@ class Editor:
         ttk.Button(f3, text='Next >', command=lambda: self.ir(1)).pack(side='left')
         ttk.Button(f3, text='Save page (Ctrl+S)', command=self.salvar).pack(side='left', padx=14)
         ttk.Button(f3, text='Edit glossary...', command=self.editar_glossario).pack(side='left', padx=4)
+        ttk.Button(f3, text='Auto glossary...', command=self.editar_auto).pack(side='left', padx=4)
         if self.db:
             ttk.Checkbutton(f3, text='Show database suggestion', variable=self.v_db, command=self.recarregar).pack(side='left', padx=4)
             ttk.Button(f3, text='Fill untranslated from database...', command=self.preencher_banco).pack(side='left', padx=4)
@@ -435,6 +436,35 @@ def _editar_glossario(self):
 
 
 Editor.editar_glossario = _editar_glossario
+
+
+def _editar_auto(self):
+    """Janela do glossario automatico (aprendido sozinho): ver, mudar, apagar e acrescentar termos."""
+    ol = self.ol
+    top = tk.Toplevel(self.root); top.title('Auto glossary'); top.geometry('760x560'); top.transient(self.root)
+    ttk.Label(top, text='Terms the tool learned by itself from the translations already done (term = translation).\n'
+                        'A line with the same text on both sides means "keep in the original language".\n'
+                        'Change a line, delete it (it will not be learned again) or add your own: your edits always win.\n'
+                        'The list grows while you translate; running tasks pick up your changes within a few minutes.',
+              justify='left').pack(anchor='w', padx=8, pady=6)
+    fr = ttk.Frame(top); fr.pack(fill='both', expand=True, padx=8)
+    txt = tk.Text(fr, wrap='none', undo=True); sb = ttk.Scrollbar(fr, command=txt.yview); txt.configure(yscrollcommand=sb.set)
+    sb.pack(side='right', fill='y'); txt.pack(side='left', fill='both', expand=True)
+    texto = ol.auto_texto()
+    if not texto:
+        texto = ''
+        self.log('Auto glossary is empty: it is built when you click Start / Continue or Review (needs translated text).')
+    txt.insert('1.0', texto)
+    def salvar_():
+        n = ol.auto_salvar(txt.get('1.0', 'end-1c'))
+        self.log('Auto glossary saved: %d term(s). Your changes are kept when it is rebuilt.' % n)
+        top.destroy()
+    fb = ttk.Frame(top); fb.pack(pady=8)
+    ttk.Button(fb, text='Save', command=salvar_).pack(side='left', padx=6)
+    ttk.Button(fb, text='Cancel', command=top.destroy).pack(side='left', padx=6)
+
+
+Editor.editar_auto = _editar_auto
 
 
 def abrir(root, ol, log=print):
