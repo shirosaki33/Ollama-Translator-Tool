@@ -339,8 +339,9 @@ def montar_system(cfg, trecho):
     s = (
         "You are a professional video game localizer. Translate from %s into %s the in-game text of "
         "Star Wars: The Old Republic (dialogue, quests, UI).\n"
-        "INPUT: several lines, each 'NUMBER<TAB>TEXT'. OUTPUT: exactly the same number of lines, in the same order, "
-        "each 'NUMBER<TAB>TRANSLATION'. Nothing else: no comments, no markdown, no blank lines.\n"
+        "INPUT: several lines; each line is a number, one tab character (invisible whitespace) and the text. OUTPUT: exactly the same "
+        "number of lines, in the same order, each with the same layout: the number, one tab character, the translation. "
+        "Nothing else: no comments, no markdown, no blank lines.\n"
         "RULES:\n"
         "- Each text is on ONE line. The two characters \\n are a literal line break marker: keep every \\n exactly where it is.\n"
         "- Keep placeholders such as <<1>> or <<2[%%d/%%d]>> and any <...> tags EXACTLY unchanged.\n"
@@ -400,6 +401,7 @@ RE_COD = re.compile(r'\b[A-Za-z]+(?:_[A-Za-z0-9]+)+\b')      # texto de codigo n
 
 def eh_lixo(orig, nova):
     """Motivo (str) se a traducao tem palavra inventada ("doget") ou texto de codigo que nao estava no original; senao None."""
+    if nova.startswith('TAB') and not orig.upper().startswith('TAB'): return 'the model copied the separator ("TAB") into the text'
     if RE_LIXO.search(nova) and not RE_LIXO.search(orig): return 'garbled word made up by the model (e.g. "doget")'
     if len(RE_COD.findall(nova)) > len(RE_COD.findall(orig)): return 'code-like text (e.g. get_item_name(...)) instead of a translation'
     return None
@@ -437,7 +439,7 @@ def reenfileirar_lixo(cfg, log):
         if not n.lower().endswith('.txt') or n.startswith('_') or categoria_de(n) not in cfg['cats']: continue
         orig = None
         for l in ler_arquivo(os.path.join(pasta, n)):
-            if l[0] == 'U' and l[1] in feitos and (RE_LIXO.search(l[2]) or RE_COD.search(l[2])):
+            if l[0] == 'U' and l[1] in feitos and (RE_LIXO.search(l[2]) or RE_COD.search(l[2]) or l[2].startswith('TAB')):
                 if orig is None:
                     po_ = os.path.join(core.ORIG, n)
                     orig = {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'} if os.path.isfile(po_) else {}
@@ -449,7 +451,7 @@ def reenfileirar_lixo(cfg, log):
         tmp = arq + '.tmp'
         with open(tmp, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(manter)))
         os.replace(tmp, arq)
-    log('Found %d translated line(s) with made-up words or code-like text (e.g. "doget", "get_item_name(...)"): sent back to the queue to be translated again.' % len(ruins))
+    log('Found %d translated line(s) with made-up words, code-like text or a copied "TAB" (e.g. "doget", "get_item_name(...)"): sent back to the queue to be translated again.' % len(ruins))
     return len(ruins)
 
 
@@ -543,7 +545,7 @@ def montar_system_gloss(cfg, trecho):
             "If the translation already follows the glossary, repeat it unchanged.\n"
             "GLOSSARY (follow any note after ':'):\n%s\n"
             "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\n"
-            "OUTPUT: for each block exactly one line: the NUMBER, then a real TAB character, then the FINAL TRANSLATION (never write the word TAB). Nothing else.\n"
+            "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION. Nothing else.\n"
             "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
             "Keep placeholders such as <<1>> and any <...> tags and [bracketed tags] EXACTLY unchanged. Never add comments."
             ) % (cfg['origem'], cfg['idioma'], "\n".join("%s = %s" % x for x in gl))
@@ -555,7 +557,7 @@ def montar_system_rev(cfg, trecho=''):
         "ORIGINAL text in %s and a draft TRANSLATION in %s. Fix mistranslations, unnatural wording, wrong tone, "
         "gender/number agreement, omitted or added meaning, and inconsistent terms. If the draft is already good, repeat it unchanged.\n"
         "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\n"
-        "OUTPUT: for each block exactly one line: the NUMBER, then a real TAB character, then the FINAL TRANSLATION (never write the word TAB and never repeat the number inside the text). Nothing else.\n"
+        "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION (never repeat the number inside the text). Nothing else.\n"
         "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
         "Keep placeholders such as <<1>> or <<2[%%d/%%d]>> and any <...> tags EXACTLY unchanged. "
         "Never leave text cut off mid-sentence. Never add comments."
@@ -1544,7 +1546,7 @@ def montar_system_curto(cfg, modo='B'):
         "The result must still read like natural spoken dialogue. Never cut a sentence off and never invent content. "
         "If it already fits, repeat it.\n"
         "INPUT format, one block per number:\nNUMBER\nMAX: n\nORIGINAL: ...\nTRANSLATION: ...\n"
-        "OUTPUT: for each block exactly one line: the NUMBER, then a real TAB character, then the SHORT TRANSLATION (never write the word TAB and never repeat the number inside the text). Nothing else.\n"
+        "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the SHORT TRANSLATION (never repeat the number inside the text). Nothing else.\n"
         "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
         "Keep placeholders such as <<1>> or <<2[%%d/%%d]>> and any <...> tags EXACTLY unchanged. Never add comments."
     ) % (cfg['origem'], cfg['idioma'])
@@ -1562,7 +1564,7 @@ def montar_system_conf(cfg):
         "(so it reads impersonal or ambiguous), or is ungrammatical, write a better version that keeps "
         "the meaning of RAW and is NOT longer than MAX characters. Never invent content, never cut a sentence off.\n"
         "INPUT format, one block per number:\nNUMBER\nMAX: n\nORIGINAL: ...\nRAW: ...\nSHORT: ...\n"
-        "OUTPUT: for each block exactly one line: the NUMBER, then a real TAB character, then the FINAL TRANSLATION (never write the word TAB and never repeat the number inside the text). Nothing else.\n"
+        "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION (never repeat the number inside the text). Nothing else.\n"
         "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
         "Keep placeholders such as <<1>> or <<2[%%d/%%d]>> and any <...> tags EXACTLY unchanged. Never add comments."
     ) % (cfg['origem'], cfg['idioma'], cfg['idioma'])
