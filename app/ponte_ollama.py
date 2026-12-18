@@ -355,6 +355,9 @@ def montar_system(cfg, trecho):
     ) % (cfg['origem'], cfg['idioma'])
     if gl:
         s += "GLOSSARY (use these translations):\n" + "\n".join("%s = %s" % x for x in gl) + "\n"
+    au = termos_auto(cfg, trecho, {a.lower() for a, _ in gl})
+    if au:
+        s += "CONSISTENCY (these terms were already translated this way elsewhere in the game; reuse them, never leave them in the original language):\n" + "\n".join("%s = %s" % x for x in au) + "\n"
     return s
 
 
@@ -453,6 +456,113 @@ def reenfileirar_lixo(cfg, log):
         os.replace(tmp, arq)
     log('Found %d translated line(s) with made-up words, code-like text or a copied "TAB" (e.g. "doget", "get_item_name(...)"): sent back to the queue to be translated again.' % len(ruins))
     return len(ruins)
+
+
+# ---------------------------------------------------------------- glossario automatico / consistencia
+AUTO_GLOSS = os.path.join(core.DADOS, 'glossario_auto.txt')          # so para consulta: os termos que a ferramenta aprendeu
+CONSIST_LOG = os.path.join(core.DADOS, 'consistencia_log.txt')
+RE_PAL = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+
+
+def _pares_traduzidos(cfg, so_cats=False):
+    """Gera (arquivo, linhas, orig{uid: texto}) dos arquivos de traducao que tem linhas ja feitas."""
+    pasta = cfg['pasta']
+    if not os.path.isdir(pasta): return
+    for n in sorted(os.listdir(pasta)):
+        if not n.lower().endswith('.txt') or n.startswith('_'): continue
+        if so_cats and categoria_de(n) not in cfg['cats']: continue
+        po_ = os.path.join(core.ORIG, n)
+        if not os.path.isfile(po_): continue
+        yield n, ler_arquivo(os.path.join(pasta, n)), {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'}
+
+
+def construir_glossario_auto(cfg, log=print):
+    """Aprende, com o que ja foi traduzido, os termos curtos que sempre ficaram iguais (>= 3 vezes, >= 70% com a mesma traducao).
+    So usa termos que vale a pena lembrar dentro de frases: expressoes com varias palavras Capitalizadas, ou nome proprio
+    de uma palavra so com 6+ letras. -> dict(multi={primeira_palavra: [(termo, trad)]}, uma={palavra: trad}, n=int)"""
+    feitos = carregar_feitos(); cont = {}
+    for n, linhas, orig in _pares_traduzidos(cfg):
+        for l in linhas:
+            if l[0] != 'U' or l[1] not in feitos: continue
+            o = orig.get(l[1])
+            if not o or l[2] == o or '\\n' in o or '<' in o or len(o) > 40 or len(o) < 4: continue
+            pal = o.split()
+            if len(pal) > 4 or not any(c.isalpha() for c in o): continue
+            cont.setdefault(o, collections.Counter())[l[2]] += 1
+    multi, uma, achados = {}, {}, []
+    for o, c in cont.items():
+        tot = sum(c.values()); t, k = c.most_common(1)[0]
+        if tot < 3 or k < 2 or k < 0.7 * tot: continue
+        pal = o.split()
+        if len(pal) >= 2:
+            if not all(w[:1].isupper() for w in pal if len(w) > 3): continue
+            m = RE_PAL.match(pal[0])
+            if not m: continue
+            multi.setdefault(m.group(0), []).append((o, t)); achados.append((o, t, k))
+        elif len(o) >= 6 and o[:1].isupper() and o[1:].islower():
+            uma[o] = t; achados.append((o, t, k))
+    try:
+        os.makedirs(core.DADOS, exist_ok=True)
+        with open(AUTO_GLOSS, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('# Learned automatically from the translations already done (used when "Auto glossary" is on). Not edited by hand.\n')
+            for o, t, k in sorted(achados): f.write('%s = %s\t# %d times\n' % (o, t, k))
+    except OSError:
+        pass
+    log('Auto glossary: %d term(s) learned from the translations already done (list in dados\\%s).' % (len(achados), os.path.basename(AUTO_GLOSS)))
+    return dict(multi=multi, uma=uma, n=len(achados))
+
+
+def termos_auto(cfg, trecho, excluir=()):
+    """Termos do glossario automatico que aparecem em trecho (maximo 25). Termos de uma palavra so contam no meio da frase."""
+    au = cfg.get('auto')
+    if not au or not au.get('n'): return []
+    exc = set(excluir); achou = []
+    pal = set(RE_PAL.findall(trecho))
+    for w in pal:
+        for o, t in au['multi'].get(w, ()):
+            if o in trecho and o.lower() not in exc: achou.append((o, t))
+        if w in au['uma'] and w.lower() not in exc and re.search(r"(?<=[a-z,;] )" + re.escape(w) + r"\b", trecho):
+            achou.append((w, au['uma'][w]))
+    achou.sort(key=lambda x: -len(x[0]))
+    return achou[:25]
+
+
+def consistencia(cfg, log=print):
+    """Textos originais identicos passam a ter a MESMA traducao (a mais usada), sem usar modelo. Vale para textos curtos
+    (ate 6 palavras, sem quebra de linha): em frases longas a mesma fala pode mudar com o genero de quem fala."""
+    feitos = carregar_feitos(); grupos = {}; arq = {}
+    for n, linhas, orig in _pares_traduzidos(cfg):
+        arq[n] = (linhas, orig)
+        for i, l in enumerate(linhas):
+            if l[0] != 'U' or l[1] not in feitos: continue
+            o = orig.get(l[1])
+            if not o or '\\n' in o or len(o.split()) > 6 or not any(c.isalpha() for c in o): continue
+            grupos.setdefault(o, []).append((n, i, l[2]))
+    mudou = {}; total = 0; exemplos = []
+    for o, oc in grupos.items():
+        if len(oc) < 2: continue
+        cont = collections.Counter(t for _n, _i, t in oc)
+        trad = [(k, t) for t, k in cont.items() if t != o]
+        if not trad: continue
+        trad.sort(key=lambda x: (-x[0], x[1])); kc, canon = trad[0]
+        if len(trad) > 1 and trad[1][0] == kc: continue            # empate entre traducoes: nao decide
+        if motivo_invalido(o, canon): continue
+        for n, i, t in oc:
+            if t == canon or categoria_de(n) not in cfg['cats']: continue
+            if t == o or cont[t] < kc:
+                linhas = arq[n][0]; antes = linhas[i][2]
+                linhas[i] = ('U', linhas[i][1], canon); mudou.setdefault(n, []).append((linhas[i][1], antes, canon)); total += 1
+                if len(exemplos) < 8: exemplos.append((o, antes, canon))
+    for n in mudou: gravar_arquivo(os.path.join(cfg['pasta'], n), arq[n][0])
+    if total:
+        os.makedirs(core.DADOS, exist_ok=True)
+        with open(CONSIST_LOG, 'a', encoding='utf-8', newline='\n') as f:
+            f.write('# %s\n' % time.strftime('%Y-%m-%d %H:%M:%S'))
+            for n, lst in mudou.items():
+                for u, a, b in lst: f.write('%s\tU%07d\t%s\t=>\t%s\n' % (n, u, a, b))
+        for o, a, b in exemplos: log('  e.g.: %s\n    was: %s\n    now: %s' % (o, a, b))
+    log('Consistency: %d line(s) changed in %d file(s)%s.' % (total, len(mudou), (' (before/after saved in dados\\%s)' % os.path.basename(CONSIST_LOG)) if total else ''))
+    return total
 
 
 def ler_falhas():
@@ -569,6 +679,10 @@ def montar_system_rev(cfg, trecho=''):
               "(follow any note after ':'). Check every block against this glossary and fix the translation when it does not follow it. "
               "Bracketed tags such as [Flirt] at the start or end of a line must also be kept, translated as the glossary says.\n"
               + "\n".join("%s = %s" % x for x in gl) + "\n")
+    au = termos_auto(cfg, trecho, {a.lower() for a, _ in gl})
+    if au:
+        s += ("\nCONSISTENCY: these terms were already translated this way elsewhere in the game. Use the same translation here "
+              "and never leave them in the original language:\n" + "\n".join("%s = %s" % x for x in au) + "\n")
     return s
 
 
@@ -719,6 +833,7 @@ def rodar(cfg, log=print, prog=lambda f, m: None, parar=None):
     preparar_pasta(pasta, log)
     cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
     reenfileirar_lixo(cfg, log)
+    if cfg.get('auto_gloss'): cfg['auto'] = construir_glossario_auto(cfg, log)
     feitos = carregar_feitos()
     nomes = [n for n in nomes_origem() if categoria_de(n) in cfg['cats']]
     nomes.sort(key=lambda n: (ORDEM.index(categoria_de(n)) if categoria_de(n) in ORDEM else 99, n))
@@ -1206,6 +1321,10 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         nomes_ = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_') and categoria_de(n) in cfg['cats']]
         _checar_glossario(cfg, pasta, nomes_, log)
         return dict(mudou=0, feitas=0)
+    if cfg.get('consist'):                              # so deixa os textos iguais com a mesma traducao: nao precisa de modelo
+        preparar_pasta(cfg['pasta'], log)
+        consistencia(cfg, log)
+        return dict(mudou=0, feitas=0)
     if not cfg.get('modelo'): raise core.PonteErro('Choose a model.')
     perf_todos = dict(cfg.get('perfis') or {})
     inicial = list(cfg.get('urls') or [cfg['url']])
@@ -1224,6 +1343,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         except Parar:
             log('Stopped by user. Progress was saved; run again to continue.')
             return dict(mudou=0, feitas=0)
+    if cfg.get('auto_gloss') and not gfix: cfg['auto'] = construir_glossario_auto(cfg, log)
     n_lixo = 0 if gfix else reenfileirar_lixo(cfg, log)
     if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
@@ -2353,6 +2473,7 @@ def gui():
                       encaixe=tk.BooleanVar(value=bool(salvo.get('rev_encaixe', True))),
                       curtas=tk.BooleanVar(value=bool(salvo.get('rev_curtas', True))))
     usar_think = tk.BooleanVar(value=bool(salvo.get('usar_think', False)))
+    auto_gloss = tk.BooleanVar(value=bool(salvo.get('auto_gloss', True)))
     destino = tk.StringVar(value=rotulo_idioma(salvo.get('destino', 'Português do Brasil')))
     def _sync_idioma(*_a):
         IDIOMA_ATUAL[0] = nome_idioma(destino.get())
@@ -2428,6 +2549,8 @@ def gui():
         atualizar_ativos()
         bt_opt.state(['disabled'] if nao_local.get() or estado['rodando'] else ['!disabled'])
     ttk.Checkbutton(f, text="Don't use this PC", variable=nao_local, command=marcar_local).grid(row=6, column=0, columnspan=2, sticky='w', pady=3)
+    ttk.Checkbutton(f, text='Auto glossary: reuse the translations already used for the same terms (consistency)',
+                    variable=auto_gloss).grid(row=5, column=0, columnspan=4, sticky='w', pady=3)
 
     cab = ttk.Frame(root); cab.pack(fill='x', **pad)
     ttk.Label(cab, text='Other PCs on the network').pack(side='left')
@@ -2596,7 +2719,7 @@ def gui():
     def guardar():
         salvar_config(dict(
             jogo_raiz=raiz_var.get().strip(), ollama_local=end_local.get().strip() or '127.0.0.1:11434', nao_local=bool(nao_local.get()), cats=([c_ for c_, v_ in cats_sel.items() if v_.get()] if cats_sel else salvo.get('cats', ['conversas'])), repack_para=repack_para.get(), ingles_resto=bool(ingles_resto.get()), modelo=modelo.get() or loc_m['pref'] or salvo.get('modelo', ''), destino=destino.get(),
-            think_on=bool(think_on.get()), think_niv=think_niv.get(), usar_think=bool(usar_think.get()),
+            think_on=bool(think_on.get()), think_niv=think_niv.get(), usar_think=bool(usar_think.get()), auto_gloss=bool(auto_gloss.get()),
             rev_completa=bool(rev_etapas['completa'].get()), rev_encaixe=bool(rev_etapas['encaixe'].get()), rev_curtas=bool(rev_etapas['curtas'].get()),
             ctx=num(ctx, pd['ctx']), paralelo=num(par, 1), lote_max=num(lm, pd['lote_max']),
             pcs=[dict(addr=p['addr'].get().strip(), on=bool(p['on'].get()), ctx=num(p['ctx'], pd['ctx']),
@@ -2609,6 +2732,7 @@ def gui():
         loc = dict(ctx=num(ctx, pd['ctx']), paralelo=num(par, 1), lote_max=num(lm, pd['lote_max']),
                    modelo=modelo.get(), think=think_ef(think_on, think_niv))
         cfg = cfg_padrao()
+        cfg['auto_gloss'] = bool(auto_gloss.get())
         cfg['conciso'] = False      # o texto pode crescer (repack por anexo em en-us); frances ja tem folga
         cfg['prog_arquivo'] = lambda fr, nome: q.put(('pa', (fr, nome)))
         cfg.update(url=local_url(), urls=urls or servidores(), modelo=modelo.get(), idioma=nome_idioma(destino.get()), revisar=False,
@@ -2779,6 +2903,8 @@ def gui():
                         variable=gl_todas).pack(anchor='w', padx=52)
         ttk.Radiobutton(top, text='Glossary check only: list the lines that break the glossary, change nothing',
                         variable=modo, value='list').pack(anchor='w', padx=28)
+        ttk.Radiobutton(top, text='Consistency: identical original texts get the same translation (no model, fast; short texts only)',
+                        variable=modo, value='consist').pack(anchor='w', padx=28)
         ttk.Label(top, text='Glossary modes use the glossary of the current "Translate to" language. Lines already reviewed are included.\n'
                             'The list is saved in dados\\glossario_erros.txt.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
         ttk.Separator(top).pack(fill='x', padx=12, pady=6)
@@ -2791,6 +2917,7 @@ def gui():
             cfg = cfg_tela()
             cfg['pular_falhas'] = bool(pular_f.get())
             cfg['refazer_rev'] = bool(refazer_v.get()) and modo.get() == 'full'
+            cfg['consist'] = modo.get() == 'consist'
             cfg['think_rev'] = bool(usar_think.get())
             cfg['gloss_fix'] = modo.get() == 'fix'; cfg['gloss_listar'] = modo.get() == 'list'; cfg['gloss_todas'] = modo.get() == 'fix' and bool(gl_todas.get())
             if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
