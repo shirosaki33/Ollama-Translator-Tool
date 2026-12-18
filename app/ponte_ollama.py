@@ -796,7 +796,7 @@ def nome_quebrado(cfg, orig, antes, depois):
 def termos_auto(cfg, trecho, excluir=()):
     """Termos do glossario automatico que aparecem em trecho (maximo 25). Termos de uma palavra so contam no meio da frase."""
     au = cfg.get('auto')
-    if au is not None and cfg.get('auto_gloss') and time.time() - cfg.get('auto_t', 0) > AUTO_REFRESH and _auto_lock.acquire(False):
+    if au is not None and cfg.get('auto_gloss') and not cfg.get('gloss_fix') and time.time() - cfg.get('auto_t', 0) > AUTO_REFRESH and _auto_lock.acquire(False):
         try:        # o glossario aprende enquanto traduz: reconstroi de tempos em tempos com o que ja foi feito (uma thread por vez)
             novo = construir_glossario_auto(cfg, lambda *x: None)
             cfg['auto'] = au = novo
@@ -947,7 +947,16 @@ def montar_system_gloss(cfg, trecho):
             "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION (or only = when nothing changes). Nothing else.\n"
             "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
             "Keep placeholders such as <<1>> and any <...> tags and [bracketed tags] EXACTLY unchanged. Never add comments."
-            ) % (cfg['origem'], cfg['idioma'], "\n".join("%s = %s" % x for x in gl))
+            ) % (cfg['origem'], cfg['idioma'], "\n".join("%s = %s" % x for x in gl)) + _bloco_auto_gloss(cfg, trecho, gl)
+
+
+def _bloco_auto_gloss(cfg, trecho, gl):
+    """Termos do glossario automatico que aparecem no trecho: o Glossary fix trata como se fossem do glossario manual."""
+    au = termos_auto(cfg, trecho, {a.lower() for a, _ in gl})
+    if not au: return ''
+    return ("\nAUTO GLOSSARY (same rule as the glossary above: these forms were used consistently elsewhere in the game; "
+            "a term marked 'keep as is' must stay in the original language, written EXACTLY like the ORIGINAL):\n"
+            + "\n".join(_fmt_auto(x) for x in au) + "\n")
 
 
 def montar_system_rev(cfg, trecho=''):
@@ -1726,10 +1735,11 @@ def _formas_glossario(valor):
     return fs or [valor.strip()]
 
 
-def violacoes_glossario(pasta, nomes, glossario, log=print):
+def violacoes_glossario(pasta, nomes, glossario, log=print, cfg=None):
     """Linhas traduzidas cujo ingles tem um termo do glossario e a traducao nao usa nenhuma das formas esperadas.
     -> lista de (arquivo, uid, termo, esperado, ingles, traducao). Grava o relatorio em dados/glossario_erros.txt."""
     regras = []
+    excl = {a.lower() for a, _ in glossario}
     for termo, valor in glossario:
         regras.append((termo, valor, re.compile(r'(?<!\w)' + re.escape(termo) + r'(?!\w)'), [f.lower() for f in _formas_glossario(valor)]))
     out = []
@@ -1744,6 +1754,10 @@ def violacoes_glossario(pasta, nomes, glossario, log=print):
             for termo, valor, rx, formas in regras:
                 if rx.search(en) and not any(f in tl for f in formas):
                     out.append((n, l[1], termo, ' / '.join(_formas_glossario(valor)), en, l[2]))
+            if cfg and cfg.get('auto'):          # glossario automatico: mesma checagem
+                for o, t in termos_auto(cfg, en, excl):
+                    if o in en and t.lower() not in tl:
+                        out.append((n, l[1], o + ' [auto]', t, en, l[2]))
     try:
         with open(GLOSS_ERROS, 'w', encoding='utf-8', newline='\n') as f:
             f.write('# Lines that break the glossary: file | id | term -> expected | English | current translation\n')
@@ -1792,26 +1806,29 @@ def corrigir_tags_glossario(pasta, nomes, glossario, log=print):
     return total
 
 
-def linhas_com_termos(pasta, nomes, glossario):
+def linhas_com_termos(pasta, nomes, glossario, cfg=None):
     """{arquivo: {uid}} das linhas traduzidas cujo ingles usa algum termo (que nao e tag) do glossario."""
     rx = [re.compile(r'(?<!\w)' + re.escape(a) + r'(?!\w)') for a, b in glossario if not (a.startswith('[') and b.startswith('['))]
     out = {}
-    if not rx:
+    excl = {a.lower() for a, _ in glossario}
+    if not rx and not (cfg and cfg.get('auto')):
         return out
     for n in nomes:
         po = os.path.join(core.ORIG, n)
         orig = {l[1]: l[2] for l in ler_arquivo(po) if l[0] == 'U'} if os.path.isfile(po) else {}
         for l in ler_arquivo(os.path.join(pasta, n)):
-            if l[0] == 'U' and l[2] != orig.get(l[1], l[2]) and any(r.search(orig.get(l[1], '')) for r in rx):
+            if l[0] != 'U' or l[2] == orig.get(l[1], l[2]): continue
+            en = orig.get(l[1], '')
+            if any(r.search(en) for r in rx) or (cfg and cfg.get('auto') and any(o in en for o, _t in termos_auto(cfg, en, excl))):
                 out.setdefault(n, set()).add(l[1])
     return out
 
 
 def _checar_glossario(cfg, pasta, nomes, log):
-    if not cfg['glossario']:
-        log('The glossary for %s is empty: nothing to check. Use "Edit glossary..." in Edit translations.' % (cfg.get('idioma') or ''))
+    if not cfg['glossario'] and not (cfg.get('auto') or {}).get('n'):
+        log('The glossary for %s and the auto glossary are both empty: nothing to check. Use "Edit glossary..." in Edit translations.' % (cfg.get('idioma') or ''))
         return {}, []
-    lista_v = violacoes_glossario(pasta, nomes, cfg['glossario'], log)
+    lista_v = violacoes_glossario(pasta, nomes, cfg['glossario'], log, cfg)
     viol = {}
     for n_, u_, t_, e_, en_, tr_ in lista_v: viol.setdefault(n_, set()).add(u_)
     por_termo = collections.Counter(t_ for _n, _u, t_, *_r in lista_v)
@@ -1828,6 +1845,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         pasta = cfg['pasta']; preparar_pasta(pasta, log)
         cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
         nomes_ = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_') and categoria_de(n) in cfg['cats']]
+        cfg['auto_gloss'] = True; cfg['auto'] = construir_glossario_auto(cfg, log)      # confere tambem o glossario automatico
         _checar_glossario(cfg, pasta, nomes_, log)
         return dict(mudou=0, feitas=0)
     if cfg.get('consist'):                              # so deixa os textos iguais com a mesma traducao: nao precisa de modelo
@@ -1862,6 +1880,9 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             log('Stopped by user. Progress was saved; run again to continue.')
             return dict(mudou=0, feitas=0)
     if cfg.get('auto_gloss') and not gfix: cfg['auto'] = construir_glossario_auto(cfg, log)
+    if gfix:        # Glossary fix usa os DOIS: o glossario manual e o automatico (nomes/termos aprendidos)
+        cfg['auto_gloss'] = True
+        cfg['auto'] = construir_glossario_auto(cfg, log)
     if gfix: cfg['vocab'] = vocab_traduzido(cfg)
     n_lixo = 0 if (gfix or marc) else reenfileirar_lixo(cfg, log)
     if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
@@ -1905,7 +1926,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
         viol, lista_v = _checar_glossario(cfg, pasta, nomes, log)
         if cfg.get('gloss_todas') and not cfg.get('gloss_listar'):
-            extra = linhas_com_termos(pasta, nomes, cfg['glossario'])
+            extra = linhas_com_termos(pasta, nomes, cfg['glossario'], cfg)
             for n_, us_ in extra.items(): viol.setdefault(n_, set()).update(us_)
             log('The model will also check every line that uses a glossary term (%d lines in total).' % sum(len(v) for v in viol.values()))
         elif not lista_v:
@@ -2130,7 +2151,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     log('Review: %d lines checked, %d changed, in %s.' % (est['feitas'], est['mudou'], _hms(time.time() - est['t0'])))
     if gfix:
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
-        resto = violacoes_glossario(pasta, nomes, cfg['glossario'], log)
+        resto = violacoes_glossario(pasta, nomes, cfg['glossario'], log, cfg)
         log('Glossary check after the fix: %d line(s) still break the glossary%s.' % (len(resto), ' (listed in %s)' % GLOSS_ERROS if resto else ''))
     elif cfg.get('consist_auto') and not parar.is_set():
         consistencia(cfg, log)
@@ -3513,13 +3534,13 @@ def gui():
                 w_ = ttk.Checkbutton(fm, text=sub[0], variable=sub[1]); w_.pack(anchor='w', padx=36); extras_[val] = w_
         modo_('Full review - the model re-reads every translation and polishes it', 'full',
               ('Redo: also review again lines already reviewed (e.g. after changing the model)', refazer_v))
-        modo_('Glossary fix - only corrects glossary terms; the rest of the sentence stays', 'fix',
-              ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
-        modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
+        modo_('Glossary fix - only corrects glossary + auto glossary terms; the rest of the sentence stays', 'fix',
+              ('Also check EVERY line that uses a glossary or auto glossary term (slower; off = only lines the check flags)', gl_todas))
+        modo_('Glossary check - only lists the lines that break the glossary or auto glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
         modo_('Marked lines only - lines you marked (log link or Editor): restored and redone WITH Think', 'marked')
         modo_('Reader (test) - only reads the translations and marks odd lines (tags, wrong meaning...); changes nothing', 'reader')
-        ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
+        ttk.Label(fm, text='Glossary modes use the glossary AND the auto glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt; auto terms are tagged [auto]).',
                   foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
         # ---- 2) opcoes gerais
         fo = ttk.LabelFrame(top, text=' Options '); fo.pack(fill='x', padx=12, pady=6)
