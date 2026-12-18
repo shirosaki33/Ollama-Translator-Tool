@@ -454,28 +454,47 @@ def exemplo_marcavel(log, texto, arq, uid, antes):
     log(texto)
 
 
+_MARCAS_IO = threading.RLock()      # Leitor, Editor e log mexem na mesma lista: um de cada vez
+
+
+def _com_tentativas(fn, n=5):
+    """Windows: um arquivo aberto por outra thread pode dar PermissionError por instantes; tenta de novo."""
+    for i in range(n):
+        try: return fn()
+        except PermissionError:
+            if i == n - 1: raise
+            time.sleep(0.15)
+
+
 def ler_marcas():
     """{(arquivo, uid): texto_anterior} das linhas marcadas (no log ou no Editor) para revisar de novo."""
     d = {}
-    try:
-        with open(MARCAS, 'r', encoding='utf-8') as f:
-            for l in f.read().split('\n'):
-                p_ = l.split('\t', 2)
-                if len(p_) == 3 and p_[1].isdigit(): d[(p_[0], int(p_[1]))] = p_[2]
-    except OSError:
-        pass
+    with _MARCAS_IO:
+        try:
+            with open(MARCAS, 'r', encoding='utf-8', errors='replace') as f:
+                txt_ = f.read()
+        except OSError:
+            return d
+    for l in txt_.split('\n'):
+        p_ = l.split('\t', 2)
+        if len(p_) == 3 and p_[1].isdigit(): d[(p_[0], int(p_[1]))] = p_[2]
     return d
 
 
 def gravar_marcas(d):
-    if not d:
-        for f_ in (MARCAS, MARCAS_MOTIVOS):
-            try: os.remove(f_)
-            except OSError: pass
-        return
-    os.makedirs(core.DADOS, exist_ok=True)
-    with open(MARCAS, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(''.join('%s\t%d\t%s\n' % (n, u, t) for (n, u), t in sorted(d.items())))
+    with _MARCAS_IO:
+        if not d:
+            for f_ in (MARCAS, MARCAS_MOTIVOS):
+                try: _com_tentativas(lambda: os.remove(f_))
+                except OSError: pass
+            return
+        os.makedirs(core.DADOS, exist_ok=True)
+        tmp = MARCAS + '.tmp'
+        def grava():
+            with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(''.join('%s\t%d\t%s\n' % (n, u, t) for (n, u), t in sorted(d.items())))
+            os.replace(tmp, MARCAS)
+        _com_tentativas(grava)
 
 
 def aplicar_marcas(cfg, log=print):
@@ -1070,7 +1089,9 @@ def leitor_marcar(itens, motivo=''):
         if novos: gravar_marcas(m)
         if mot:
             os.makedirs(core.DADOS, exist_ok=True)
-            with open(MARCAS_MOTIVOS, 'a', encoding='utf-8', newline='\n') as f: f.write(''.join(mot))
+            def anexa():
+                with open(MARCAS_MOTIVOS, 'a', encoding='utf-8', newline='\n') as f: f.write(''.join(mot))
+            with _MARCAS_IO: _com_tentativas(anexa)
     return novos
 
 
@@ -1107,6 +1128,17 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
         return out
 
     def trabalhar(u, fila):
+        try:
+            _trabalhar(u, fila)
+        except Parar:
+            pass
+        except Exception as e:           # nunca derruba a thread com um traceback: avisa uma linha e o Leitor tenta de novo no proximo ciclo
+            import traceback
+            with lock:
+                log('Reader: internal error (%s: %s). Details: %s' % (type(e).__name__, str(e)[:120],
+                                                                      ' | '.join(traceback.format_exc().strip().split('\n')[-4:])[:400]))
+
+    def _trabalhar(u, fila):
         while not parar.is_set():
             with lock:
                 if not fila: return
