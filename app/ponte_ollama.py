@@ -2883,6 +2883,7 @@ def gui():
     pausando = {'v': False}        # True quando o Review esta sendo PAUSADO (ou a janela foi fechada): o estado fica guardado para retomar
     ativos_atual = {'v': (local_url(),)}
     nao_local = tk.BooleanVar(value=bool(salvo.get('nao_local', salvo.get('so_rede', False))))
+    leitor_local = tk.BooleanVar(value=bool(salvo.get('leitor_local', False)))
     if salvo.get('jogo_raiz'):                  # pasta/.exe do jogo escolhida antes (por jogo)
         try: core.definir_raiz(salvo['jogo_raiz'])
         except Exception: pass
@@ -2932,14 +2933,15 @@ def gui():
             var_modelo.set(m['pref'] if m['pref'] in vals else vals[0])
 
     def calc_ativos():
-        lista = [] if nao_local.get() else [local_url()]
+        lista = [] if (nao_local.get() or leitor_local.get()) else [local_url()]
         for pc in pcs:
             u = url_de(pc)
             if pc['on'].get() and u and u not in lista and not pc['leitor'].get(): lista.append(u)
         return lista
 
     def calc_leitores():
-        return [url_de(pc) for pc in pcs if pc['on'].get() and pc['leitor'].get() and url_de(pc)]
+        r_ = [] if (nao_local.get() or not leitor_local.get()) else [local_url()]
+        return r_ + [url_de(pc) for pc in pcs if pc['on'].get() and pc['leitor'].get() and url_de(pc)]
 
     def atualizar_ativos(*a):
         # so a thread da tela le os campos; o trabalho em andamento le esta copia (a cada ~0,5 s)
@@ -2979,6 +2981,8 @@ def gui():
         atualizar_ativos()
         bt_opt.state(['disabled'] if nao_local.get() or estado['rodando'] else ['!disabled'])
     ttk.Checkbutton(f, text="Don't use this PC", variable=nao_local, command=marcar_local).grid(row=6, column=0, columnspan=2, sticky='w', pady=3)
+    ttk.Checkbutton(f, text='Reader only (does not translate; reads the translations and marks odd lines - test)', variable=leitor_local,
+                    command=marcar_local).grid(row=7, column=0, columnspan=4, sticky='w', pady=3)
 
     cab = ttk.Frame(root); cab.pack(fill='x', **pad)
     ttk.Label(cab, text='Other PCs on the network').pack(side='left')
@@ -3149,7 +3153,7 @@ def gui():
 
     def guardar():
         salvar_config(dict(
-            jogo_raiz=raiz_var.get().strip(), ollama_local=end_local.get().strip() or '127.0.0.1:11434', nao_local=bool(nao_local.get()), cats=([c_ for c_, v_ in cats_sel.items() if v_.get()] if cats_sel else salvo.get('cats', ['conversas'])), repack_para=repack_para.get(), ingles_resto=bool(ingles_resto.get()), modelo=modelo.get() or loc_m['pref'] or salvo.get('modelo', ''), destino=destino.get(),
+            jogo_raiz=raiz_var.get().strip(), ollama_local=end_local.get().strip() or '127.0.0.1:11434', nao_local=bool(nao_local.get()), leitor_local=bool(leitor_local.get()), cats=([c_ for c_, v_ in cats_sel.items() if v_.get()] if cats_sel else salvo.get('cats', ['conversas'])), repack_para=repack_para.get(), ingles_resto=bool(ingles_resto.get()), modelo=modelo.get() or loc_m['pref'] or salvo.get('modelo', ''), destino=destino.get(),
             think_on=bool(think_on.get()), think_niv=think_niv.get(), usar_think=bool(usar_think.get()), auto_gloss=bool(auto_gloss.get()), consist_auto=bool(consist_auto.get()),
             rev_completa=bool(rev_etapas['completa'].get()), rev_encaixe=bool(rev_etapas['encaixe'].get()), rev_curtas=bool(rev_etapas['curtas'].get()),
             ctx=num(ctx, pd['ctx']), paralelo=num(par, 1), lote_max=num(lm, pd['lote_max']),
