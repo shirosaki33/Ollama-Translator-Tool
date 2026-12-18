@@ -14,6 +14,7 @@ FALHAS = os.path.join(core.DADOS, 'ollama_falhas.txt')
 REVISADOS = os.path.join(core.DADOS, 'ollama_revisados.txt')
 GLOSS_FEITOS = os.path.join(core.DADOS, 'ollama_gloss_feitos.txt')    # Glossary fix: linhas ja feitas (para continuar depois de parar)
 REV_REFAZER = os.path.join(core.DADOS, 'ollama_refazer_feitos.txt')    # 'Redo review': linhas ja refeitas (para continuar depois de parar)
+PAUSA = os.path.join(core.DADOS, 'revisao_pausa.json')    # Review em pausa (ou interrompido sem querer): as opcoes para retomar do mesmo ponto
 REV_FALHAS = os.path.join(core.DADOS, 'ollama_revisao_falhas.txt')     # linhas que o modelo nao conseguiu revisar (sem resposta)
 UNID_REV = 240      # linhas por unidade de trabalho da revisao: varios PCs podem trabalhar no MESMO arquivo
 GLOSS_DIR = os.path.join(os.path.dirname(core.__file__), 'glossarios')   # um glossario por idioma de destino, junto do modulo do jogo
@@ -430,6 +431,28 @@ def valido(orig, nova):
 
 
 MOTIVOS = {}   # uid -> motivo da ultima recusa
+
+
+def pausa_ler():
+    try:
+        with open(PAUSA, 'r', encoding='utf-8') as f: d = json.load(f)
+        return d if isinstance(d, dict) and d.get('op') else None
+    except Exception:
+        return None
+
+
+def pausa_gravar(op, estado='running'):
+    try:
+        os.makedirs(core.DADOS, exist_ok=True)
+        with open(PAUSA, 'w', encoding='utf-8') as f:
+            json.dump(dict(op=op, estado=estado, t=time.strftime('%Y-%m-%d %H:%M:%S')), f, indent=1)
+    except OSError:
+        pass
+
+
+def pausa_limpar():
+    try: os.remove(PAUSA)
+    except OSError: pass
 
 
 RE_PT = re.compile(r"[^\W\d_]{3,}", re.U)        # palavras (com acento) de 3+ letras
@@ -1395,7 +1418,10 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
     refazer = bool(cfg.get('refazer_rev')) and not gfix
-    if refazer:         # revisa de novo tambem o que ja foi revisado; o que ja foi refeito nesta rodada (se pausada) fica de fora
+    if refazer:         # revisa de novo tambem o que ja foi revisado; o que ja foi refeito nesta rodada so fica de fora ao RETOMAR
+        if not cfg.get('retomar'):
+            try: os.remove(REV_REFAZER)
+            except OSError: pass
         revs = carregar_set(REV_REFAZER)
         log('Redo review: lines that were already reviewed are reviewed again%s.'
             % ((' (%d already redone in this round are skipped)' % len(revs)) if revs else ''))
@@ -1418,9 +1444,9 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                 ok_h = f.readline().strip() == gh
         except OSError:
             ok_h = False
-        if ok_h:
+        if ok_h and cfg.get('retomar'):
             gdone = carregar_set(GLOSS_FEITOS)
-            if gdone: log('Continuing the Glossary fix: %d line(s) already done are skipped.' % len(gdone))
+            if gdone: log('Resuming the Glossary fix: %d line(s) already done are skipped.' % len(gdone))
         else:
             os.makedirs(core.DADOS, exist_ok=True)
             with open(GLOSS_FEITOS, 'w', encoding='ascii') as f: f.write(gh + '\n')
@@ -2504,6 +2530,7 @@ def gui():
     pcs = []          # outros PCs: um dict de variaveis por PC
     ocupados = []     # botoes desligados enquanto ha trabalho
     estado = dict(rodando=False)
+    pausando = {'v': False}        # True quando o Review esta sendo PAUSADO (ou a janela foi fechada): o estado fica guardado para retomar
     ativos_atual = {'v': (local_url(),)}
     nao_local = tk.BooleanVar(value=bool(salvo.get('nao_local', salvo.get('so_rede', False))))
     if salvo.get('jogo_raiz'):                  # pasta/.exe do jogo escolhida antes (por jogo)
@@ -2922,11 +2949,68 @@ def gui():
         cfg = cfg_tela()
         if not cfg['cats']:
             messagebox.showinfo('Start', 'Select at least one part to translate.'); return
-        executar(lambda: rodar(cfg, log, prog, parar))
+        pausa_limpar(); estado['tarefa'] = None
+        executar(lambda: rodar(cfg, log, prog, parar)); atualizar_pausa()
 
     def testar():
         cfg = cfg_tela()
         executar(lambda: testar_modelo(cfg, log, prog, parar))
+
+    def lancar_review(op, pai=None, retomar=False):
+        """Monta e inicia o Review com as opcoes op (da janela ou da pausa guardada). -> False se faltou algo."""
+        cfg = cfg_tela()
+        m = op.get('modo', 'full')
+        cfg.update(pular_falhas=bool(op.get('pular_falhas')), refazer_rev=bool(op.get('refazer_rev')) and m == 'full',
+                   consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list',
+                   gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar)
+        if op.get('cats'): cfg['cats'] = list(op['cats'])
+        if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
+            messagebox.showinfo('Review', 'Think is checked, but no PC has Think turned on (checkbox next to Context).', parent=pai or root); return False
+        if not cfg['cats']:
+            messagebox.showinfo('Review', 'Select at least one part to translate.', parent=pai or root); return False
+        guardar()
+        cfg['pausar'] = lambda: pausando['v']
+        guardavel = m in ('full', 'fix')          # consistencia e lista rapida nao precisam de pausa
+        if not retomar: pausa_limpar()
+        if guardavel: pausa_gravar(dict(op, cats=list(cfg['cats']), modo=m), 'running')
+        pausando['v'] = False; estado['tarefa'] = 'review' if guardavel else None
+        def tarefa():
+            terminou = False
+            try:
+                revisar_arquivos(cfg, log, prog, parar); terminou = True
+            finally:
+                # terminou por inteiro, ou foi um Stop de verdade: apaga a pausa. Pausa, janela fechada ou erro: fica para retomar.
+                if terminou and (not parar.is_set() or not pausando['v']): pausa_limpar()
+        executar(tarefa)
+        atualizar_pausa()
+        return True
+
+    def atualizar_pausa():
+        b = painel.get('pausa')
+        if not b: return
+        try:
+            if estado['rodando']:
+                b.configure(text='Pause review')
+                b.state(['!disabled'] if (estado.get('tarefa') == 'review' and not pausando['v']) else ['disabled'])
+            elif pausa_ler():
+                b.configure(text='Resume review'); b.state(['!disabled'])
+            else:
+                b.configure(text='Pause review'); b.state(['disabled'])
+        except Exception:
+            pass
+
+    def pausar_():
+        if estado['rodando']:
+            if estado.get('tarefa') != 'review' or pausando['v']: return
+            pausando['v'] = True; parar.set()
+            log('Pausing the review ... it finishes the current batch and saves. Press "Resume review" to continue from this point '
+                '(it stays paused even if you close the program).')
+            atualizar_pausa()
+        else:
+            d = pausa_ler()
+            if not d: atualizar_pausa(); return
+            log('Resuming the paused review (%s).' % d.get('t', ''))
+            if not lancar_review(d['op'], root, retomar=True): atualizar_pausa()
 
     def revisar_():
         """Janela de opcoes da revisao (mesmo sistema da janela 'Repack game files')."""
@@ -2962,20 +3046,9 @@ def gui():
                             'Leave it off to retry them.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():
-            cfg = cfg_tela()
-            cfg['pular_falhas'] = bool(pular_f.get())
-            cfg['refazer_rev'] = bool(refazer_v.get()) and modo.get() == 'full'
-            cfg['consist'] = modo.get() == 'consist'
-            cfg['think_rev'] = bool(usar_think.get())
-            cfg['gloss_fix'] = modo.get() == 'fix'; cfg['gloss_listar'] = modo.get() == 'list'; cfg['gloss_todas'] = modo.get() == 'fix' and bool(gl_todas.get())
-            if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
-                messagebox.showinfo('Review', 'Think is checked, but no PC has Think turned on (checkbox next to Context).', parent=top); return
-            if not cfg['cats']:
-                messagebox.showinfo('Review', 'Select at least one part to translate.', parent=top); return
-            top.destroy(); guardar()
-            def tarefa():
-                revisar_arquivos(cfg, log, prog, parar)
-            executar(tarefa)
+            op = dict(modo=modo.get(), pular_falhas=bool(pular_f.get()), refazer_rev=bool(refazer_v.get()) and modo.get() == 'full',
+                      think_rev=bool(usar_think.get()), gloss_todas=modo.get() == 'fix' and bool(gl_todas.get()))
+            if lancar_review(op, top): top.destroy()
         ttk.Button(fb_, text='OK', command=ok_).pack(side='left', padx=8)
         ttk.Button(fb_, text='Cancel', command=top.destroy).pack(side='left', padx=8)
 
@@ -2986,7 +3059,8 @@ def gui():
                 'REPACK stays separate (button "Repack game files").\n\nContinue?'):
             return
         cfg = cfg_tela()
-        executar(lambda: atualizar_tudo(cfg, log, prog, parar))
+        pausa_limpar(); estado['tarefa'] = None
+        executar(lambda: atualizar_tudo(cfg, log, prog, parar)); atualizar_pausa()
 
     def otimizar_urls(urls):
         cfg = cfg_tela(urls)
@@ -3049,7 +3123,11 @@ def gui():
         if pj.get('sem_exe'): bt_exe.grid_remove()
         painel['bts'] = [bt_ini, bt_rev, bt_edt, bt_all, bt_bak, bt_unp, bt_res, bt_rep, bt_btr, bt_mod]
         ocupados.extend(painel['bts'])
+        painel['pausa'] = wj.get('bt_pausa')
+        if painel['pausa']: painel['pausa'].configure(command=pausar_)
         painel['ativo'] = True
+        if pausa_ler(): log('A paused review is waiting: press "Resume review" to continue from where it stopped.')
+        atualizar_pausa()
         contar()
 
     def desativar_jogo():
@@ -3063,7 +3141,7 @@ def gui():
             for w_ in fr.winfo_children(): w_.destroy()
         fr_raiz.pack_forget(); lbl_rot_raiz.configure(text="Game folder or .exe:"); bt_exe.grid()
         lpend = bt_par = bt_ini = bt_all = bt_rev = bt_edt = bt_bak = bt_unp = bt_res = bt_rep = bt_btr = bt_mod = None
-        painel['bts'] = []; painel['ativo'] = False; painel['idioma'] = None
+        painel['bts'] = []; painel['ativo'] = False; painel['idioma'] = None; painel['pausa'] = None
 
     # PCs salvos (ou convertidos da configuracao antiga)
     salvos = salvo.get('pcs')
@@ -3112,6 +3190,7 @@ def gui():
                     for b in ocupados: b.state(['!disabled'])
                     if bt_par: bt_par.state(['disabled'])
                     marcar_local(); contar()
+                    estado['tarefa'] = None; pausando['v'] = False; atualizar_pausa()
                     if k == 'erro': messagebox.showerror('Translate with Ollama', x)
         except queue.Empty:
             pass
@@ -3127,6 +3206,7 @@ def gui():
             return
         try: guardar()
         except Exception: pass
+        if estado.get('tarefa') == 'review': pausando['v'] = True       # fechar a janela no meio do Review = pausa (fica para retomar)
         parar.set()
         try: urls_ = list(dict.fromkeys(calc_ativos() + [url_de(p_) for p_ in pcs if url_de(p_)]))   # le a tela AQUI (so a thread da tela pode)
         except Exception: urls_ = []

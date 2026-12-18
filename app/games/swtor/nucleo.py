@@ -177,15 +177,15 @@ def classificar(hash_hex, metas):
 
 # ---------------------------------------------------------------- manter nomes em ingles
 MANTER_ARQ = os.path.join(DADOS, 'manter_nomes.json')
-MANTER_PADRAO = ['habilidades', 'conquistas']
-CATS_COM_NOME = [('habilidades', 'Abilities'), ('itens', 'Items'), ('conquistas', 'Achievements'), ('codex', 'Codex'), ('geral', 'General / UI')]
+MANTER_PADRAO = ['habilidades']
+CATS_COM_NOME = [('habilidades', 'Abilities')]       # as outras categorias (itens, conquistas, codex, geral) nao funcionaram bem em jogo: so Habilidades
 
 
 def manter_nomes():
     """Categorias em que o NOME (campo 0 de cada entrada) fica no original; so a descricao e traduzida."""
     try:
         with open(MANTER_ARQ, 'r', encoding='utf-8') as f:
-            return set(json.load(f))
+            return set(json.load(f)) & {c_ for c_, _ in CATS_COM_NOME}
     except Exception:
         return set(MANTER_PADRAO)
 

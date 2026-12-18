@@ -22,6 +22,7 @@ def montar_painel(tk, ttk, topo, base, salvo, ordem, pad):
     w['bt_par'] = botao('Stop', 1); w['bt_par'].state(['disabled'])
     w['bt_rev'] = botao('Review...', 0, 1)
     w['bt_edt'] = botao('Edit translations...', 1, 1)
+    w['bt_pausa'] = botao('Pause review', 2, 1); w['bt_pausa'].state(['disabled'])      # pausa/retoma o Review (feito em ponte_ollama)
     w['atualizar_idioma'] = lambda: None
     for col in range(3): base.columnconfigure(col, weight=1)
     def botao_jogo(texto, col):

@@ -47,6 +47,7 @@ def montar_painel(tk, ttk, topo, base, salvo, ordem, pad):
     w['bt_all'] = botao('Check game update', 2)
     w['bt_rev'] = botao('Review...', 0, 1)
     w['bt_edt'] = botao('Edit translations...', 1, 1)
+    w['bt_pausa'] = botao('Pause review', 2, 1); w['bt_pausa'].state(['disabled'])      # pausa/retoma o Review (feito em ponte_ollama)
     # Repack to: escolhido sozinho a partir dos arquivos de texto que existem na pasta do jogo
     from . import nucleo as core_
     fr_ = ttk.Frame(topo); fr_.pack(fill='x', **pad)
