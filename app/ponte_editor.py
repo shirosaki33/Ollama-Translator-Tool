@@ -59,6 +59,7 @@ class Editor:
         self.rev = {self.rot.get(c, c): c for c in self.cats}
         top = self.top = tk.Toplevel(root); top.title('Edit translations'); top.geometry('1380x780')
         top.protocol('WM_DELETE_WINDOW', self.fechar)
+        top.after(2000, self._vigia)
         self.v_cat = tk.StringVar(value=self.rot.get(self.cats[0], self.cats[0]) if self.cats else ''); self.v_arq = tk.StringVar(value=TODOS)
         self.v_filtro = tk.StringVar(value=FILTROS[0]); self.v_busca = tk.StringVar(); self.v_lado = tk.StringVar(value='en')
         self.v_tam = tk.IntVar(value=20); self.v_db = tk.BooleanVar(value=False)
@@ -108,15 +109,23 @@ class Editor:
     # ------------------------------------------------------------ dados
     def arquivo(self, nome):
         a = self.cache.get(nome)
-        if a: return a
+        cam_ = os.path.join(core.TRAD, nome)
+        try: mt_ = os.path.getmtime(cam_)
+        except OSError: mt_ = 0
+        if a and a.get('mt') == mt_: return a          # o arquivo mudou no disco (traducao/Review): recarrega
         ol = self.ol
         orig_l = ol.ler_arquivo(os.path.join(core.ORIG, nome))
         cam = os.path.join(core.TRAD, nome); existe = os.path.isfile(cam)
         linhas = ol.ler_arquivo(cam) if existe else list(orig_l)
         a = dict(linhas=linhas, orig={l[1]: l[2] for l in orig_l if l[0] == 'U'},
-                 idx={l[1]: i for i, l in enumerate(linhas) if l[0] == 'U'}, existe=existe)
+                 idx={l[1]: i for i, l in enumerate(linhas) if l[0] == 'U'}, existe=existe, mt=mt_)
         self.cache[nome] = a
         return a
+
+    def travado(self, nome):
+        """True se a traducao/Review esta usando este arquivo agora (nao pode ser editado)."""
+        b, tudo = self.ol.bloqueados()
+        return tudo or nome in b
 
     def pt_de(self, a, u):
         i = a['idx'].get(u)
@@ -180,7 +189,20 @@ class Editor:
         self.top.destroy()
 
     # ------------------------------------------------------------ tela
+    def _vigia(self):
+        """A cada 2 s: se um arquivo da pagina foi bloqueado/liberado pela traducao/Review, redesenha (sem perder o que voce digitou)."""
+        try:
+            if not self.top.winfo_exists(): return
+            mudou = any(self.travado(r['n']) != bool(r.get('trav')) for r in self.linhas_ui)
+            if mudou:
+                if self.sujo: self.l_st.config(text='Some files changed state (locked/unlocked) - save or discard your edits to refresh.')
+                else: self.mostrar()
+            self.top.after(2000, self._vigia)
+        except tk.TclError:
+            pass
+
     def mostrar(self):
+        self.feitos = self.ol.carregar_feitos()
         for w in self.inner.winfo_children(): w.destroy()
         self.linhas_ui = []; self.sujo = False
         tam = max(1, self.v_tam.get()); ini = self.pag * tam
@@ -193,25 +215,29 @@ class Editor:
             h = lambda t: min(10, max(2, math.ceil(len(t) / 44) + 0))
             ttk.Label(fr, text='U%07d' % u, width=11, anchor='nw').pack(side='left', anchor='n')
             te = tk.Text(fr, width=46, height=h(en), wrap='word', bg='#f0f0f0', font=('Segoe UI', 10)); te.insert('1.0', en); te.config(state='disabled'); te.pack(side='left', padx=2)
+            trav = self.travado(n)
             tp = tk.Text(fr, width=46, height=max(h(en), h(pt)), wrap='word', font=('Segoe UI', 10), undo=True); tp.insert('1.0', pt)
             if self.pendente(a, u): tp.config(bg='#fdecec')
+            if trav: tp.config(bg='#e4e4e4', state='disabled')
             tp.pack(side='left', padx=2)
             col = ttk.Frame(fr); col.pack(side='left', padx=2, anchor='n')
             ts = None
             if u in self.curtas:
                 ts = tk.Text(col, width=30, height=max(2, h(self.curtas[u])), wrap='word', font=('Segoe UI', 10), undo=True); ts.insert('1.0', self.curtas[u]); ts.pack()
+                if trav: ts.config(bg='#e4e4e4', state='disabled')
             else:
                 ttk.Label(col, text='-', width=30).pack()
             inf = []
             ben = len(core.unesc(en).encode('utf-8')); bpt = len(core.unesc(pt).encode('utf-8'))
             inf.append('EN %d B | PT %d B (%+d%%)' % (ben, bpt, round(100 * (bpt - ben) / max(1, ben))))
             if u in self.curtas: inf.append('short %d B' % len(core.unesc(self.curtas[u]).encode('utf-8')))
+            if trav: inf.append('LOCKED (in use by the translation/review)')
             if self.pendente(a, u): inf.append('UNTRANSLATED')
             if u in self.manual: inf.append('edited by you')
             if u in self.banco: inf.append('from database')
             if u in self.fila: inf.append('think queue')
             li = ttk.Label(fr, text='\n'.join(inf), width=24, anchor='nw', justify='left'); li.pack(side='left', anchor='n', padx=4)
-            rec = dict(n=n, u=u, en=en, pt=pt, tp=tp, ts=ts, curta=self.curtas.get(u))
+            rec = dict(n=n, u=u, en=en, pt=pt, tp=tp, ts=ts, curta=self.curtas.get(u), trav=trav)
             if u in sug:
                 bs = ttk.Button(fr, text='DB', width=4, command=lambda r=rec, t=sug[u]: self.usar_sug(r, t)); bs.pack(side='left', anchor='n')
                 self.dica(bs, sug[u])
@@ -220,6 +246,8 @@ class Editor:
             bt2 = ttk.Button(fr, text='Redo', width=6, command=lambda r=rec: self.refazer_think(r, False)); bt2.pack(side='left', anchor='n', padx=(0, 2))
             self.dica(bt2, 'Translate this line again WITHOUT Think (faster). The result goes into the box on the left;\nnothing is saved until you press Save page.')
             rec['bt'] = bt; rec['bt2'] = bt2
+            if trav:
+                bt.state(['disabled']); bt2.state(['disabled'])
             tp.bind('<<Modified>>', lambda ev, r=rec: self.mod(r)); 
             if ts is not None: ts.bind('<<Modified>>', lambda ev, r=rec: self.mod(r, True))
             tp.edit_modified(False)
@@ -367,6 +395,11 @@ class Editor:
     def salvar(self):
         ol = self.ol; erros = []; por_arq = collections.defaultdict(list); novos = set(); curtas_novas = {}
         for r in self.linhas_ui:
+            if self.travado(r['n']):        # a traducao/Review pegou este arquivo: nada daqui e gravado nele
+                if not r.get('trav') and (r['tp'].get('1.0', 'end').rstrip('\n').replace('\n', '\\n') != r['pt']
+                                          or (r['ts'] is not None and r['ts'].get('1.0', 'end').rstrip('\n').replace('\n', '\\n') != r['curta'])):
+                    erros.append('U%07d: file is now in use by the translation/review (wait for it to finish or pause it)' % r['u'])
+                continue
             nv = r['tp'].get('1.0', 'end').rstrip('\n').replace('\r', '').replace('\n', '\\n')
             if nv != r['pt']:
                 mot = ol.motivo_invalido(r['en'], nv)

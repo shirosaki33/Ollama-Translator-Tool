@@ -479,6 +479,23 @@ def aplicar_marcas(cfg, log=print):
     return tot
 
 
+# Arquivos de traducao em uso pela traducao/Review: o Editor nao deixa editar esses ate a tarefa terminar ou ser pausada
+_BLOQ = set(); _BLOQ_TUDO = [False]; _BLOQ_L = threading.Lock()
+
+
+def bloquear(nomes):
+    with _BLOQ_L: _BLOQ.update(nomes)
+
+
+def liberar_tudo():
+    with _BLOQ_L: _BLOQ.clear(); _BLOQ_TUDO[0] = False
+
+
+def bloqueados():
+    """(set de arquivos bloqueados, True se TUDO esta bloqueado: outra tarefa mexe nos arquivos todos)."""
+    with _BLOQ_L: return set(_BLOQ), _BLOQ_TUDO[0]
+
+
 def pausa_ler():
     try:
         with open(PAUSA, 'r', encoding='utf-8') as f: d = json.load(f)
@@ -1090,6 +1107,7 @@ def rodar(cfg, log=print, prog=lambda f, m: None, parar=None):
         total += len(pendentes_do_arquivo(n, pasta, feitos)[1])
     if not total:
         log('Nothing pending in the selected categories.'); prog(1.0, 'Nothing pending'); return dict(feitas=0, falhas=0)
+    bloquear(plano)
     log('Pending: %d lines in %d file(s). Model: %s' % (total, len(plano), cfg['modelo']))
     est = dict(feitas=0, falhas=0, t0=time.time(), lotes=0)
     _T0[0] = est['t0']
@@ -1620,6 +1638,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     nomes.sort(key=lambda n: (ORDEM.index(categoria_de(n)) if categoria_de(n) in ORDEM else 99, n))
     viol = {}
     gdone = set()
+    bloquear(nomes)        # o Editor nao mexe nestes arquivos enquanto a tarefa estiver rodando
     if gfix and not cfg.get('gloss_listar'):        # continua de onde parou, enquanto o glossario for o mesmo
         import hashlib
         gh = '#' + hashlib.md5(repr(cfg['glossario']).encode('utf-8')).hexdigest()
@@ -1661,6 +1680,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     total = sum(len(p[3]) for p in plano)
     if not total:
         log('Nothing to review (only translated, not yet reviewed lines are included). Tick "Redo review" to review them again.'); return dict(mudou=0, feitas=0)
+    bloquear(p_[0] for p_ in plano)
     log('Review: %s lines to review in %d file(s). Model: %s' % (format(total, ','), len(plano), cfg['modelo']))
     est = dict(feitas=0, mudou=0, t0=time.time(), lotes=0)
     _T0[0] = est['t0']
@@ -3014,10 +3034,16 @@ def gui():
                 cfg['modelo'] = perfis[u_]['modelo']; break
         return cfg
 
-    def executar(fn):
-        """Roda fn() em segundo plano, com os botoes de trabalho desligados."""
+    def executar(fn, edit_livre=False):
+        """Roda fn() em segundo plano, com os botoes de trabalho desligados. edit_livre: traducao/Review deixam o Edit translations
+        aberto (so os arquivos em uso ficam bloqueados); as outras tarefas bloqueiam tudo."""
         parar.clear(); estado['rodando'] = True
-        for b in ocupados: b.state(['disabled'])
+        liberar_tudo()
+        if not edit_livre:
+            with _BLOQ_L: _BLOQ_TUDO[0] = True
+        for b in ocupados:
+            if edit_livre and painel.get('edt') is b: continue
+            b.state(['disabled'])
         if bt_par: bt_par.state(['!disabled'])
         def t():
             try:
@@ -3026,6 +3052,8 @@ def gui():
                 q.put(('fim', None))
             except Exception as e:
                 q.put(('erro', str(e)))
+            finally:
+                liberar_tudo()
         threading.Thread(target=t, daemon=True).start()
 
     def prog(fr, m): q.put(('p', (fr, m)))
@@ -3137,7 +3165,7 @@ def gui():
         if not cfg['cats']:
             messagebox.showinfo('Start', 'Select at least one part to translate.'); return
         pausa_limpar(); estado['tarefa'] = None
-        executar(lambda: rodar(cfg, log, prog, parar)); atualizar_pausa()
+        executar(lambda: rodar(cfg, log, prog, parar), edit_livre=True); atualizar_pausa()
 
     def testar():
         cfg = cfg_tela()
@@ -3173,7 +3201,7 @@ def gui():
                     if m == 'marked' and not parar.is_set():
                         try: os.remove(MARCAS_ATIVAS)
                         except OSError: pass
-        executar(tarefa)
+        executar(tarefa, edit_livre=guardavel)
         atualizar_pausa()
         return True
 
@@ -3317,7 +3345,7 @@ def gui():
         if pj.get('sem_exe'): bt_exe.grid_remove()
         painel['bts'] = [bt_ini, bt_rev, bt_edt, bt_all, bt_bak, bt_unp, bt_res, bt_rep, bt_btr, bt_mod]
         ocupados.extend(painel['bts'])
-        painel['pausa'] = wj.get('bt_pausa')
+        painel['edt'] = wj.get('bt_edt'); painel['pausa'] = wj.get('bt_pausa')
         if painel['pausa']: painel['pausa'].configure(command=pausar_)
         painel['ativo'] = True
         if pausa_ler(): log('A paused review is waiting: press "Resume review" to continue from where it stopped.')
@@ -3335,7 +3363,7 @@ def gui():
             for w_ in fr.winfo_children(): w_.destroy()
         fr_raiz.pack_forget(); lbl_rot_raiz.configure(text="Game folder or .exe:"); bt_exe.grid()
         lpend = bt_par = bt_ini = bt_all = bt_rev = bt_edt = bt_bak = bt_unp = bt_res = bt_rep = bt_btr = bt_mod = None
-        painel['bts'] = []; painel['ativo'] = False; painel['idioma'] = None; painel['pausa'] = None
+        painel['bts'] = []; painel['ativo'] = False; painel['idioma'] = None; painel['pausa'] = None; painel['edt'] = None
 
     # PCs salvos (ou convertidos da configuracao antiga)
     salvos = salvo.get('pcs')
