@@ -49,7 +49,7 @@ class Editor:
         self.manual = _ler_ids(MANUAIS); self.banco = _ler_ids(BANCO_IMP) - self.manual
         self.curtas = {u: core.esc(t) for u, t in core.ler_curtas().items()}
         self.fila = ol.ler_fila_think() or set()
-        self.marcas = ol.ler_marcas()
+        self.marcas = ol.ler_marcas(); self.motivos = ol.ler_motivos_marcas()
         self.db = achar_banco(); self.sug = {}
         self.itens = []; self.pag = 0; self.linhas_ui = []; self.sujo = False
         self.arqs = {}
@@ -159,7 +159,7 @@ class Editor:
         c, sel = self.rev.get(self.v_cat.get(), self.v_cat.get()), self.v_arq.get()
         nomes = self.arqs.get(c, []) if sel == TODOS else [sel]
         filtro, busca, lado = self.v_filtro.get(), self.v_busca.get().strip().lower(), self.v_lado.get()
-        self.marcas = self.ol.ler_marcas()
+        self.marcas = self.ol.ler_marcas(); self.motivos = self.ol.ler_motivos_marcas()
         itens = []
         for n in nomes:
             a = self.arquivo(n)
@@ -197,6 +197,11 @@ class Editor:
         try:
             if not self.top.winfo_exists(): return
             mudou = any(self.travado(r['n']) != bool(r.get('trav')) for r in self.linhas_ui)
+            try: mt_m = os.path.getmtime(self.ol.MARCAS)
+            except OSError: mt_m = 0
+            if mt_m != getattr(self, '_mt_marcas', mt_m) and self.v_filtro.get() == FILTROS[8] and not self.sujo:
+                self._mt_marcas = mt_m; self.recarregar(manter=True); self.top.after(2000, self._vigia); return       # o Leitor marcou linhas novas: atualiza
+            self._mt_marcas = mt_m
             if mudou:
                 if self.sujo: self.l_st.config(text='Some files changed state (locked/unlocked) - save or discard your edits to refresh.')
                 else: self.mostrar()
@@ -221,6 +226,7 @@ class Editor:
             trav = self.travado(n)
             tp = tk.Text(fr, width=46, height=max(h(en), h(pt)), wrap='word', font=('Segoe UI', 10), undo=True); tp.insert('1.0', pt)
             if self.pendente(a, u): tp.config(bg='#fdecec')
+            if (n, u) in self.marcas and not trav: tp.config(bg='#fff0d9')       # linha marcada: fundo laranja claro
             if trav: tp.config(bg='#e4e4e4', state='disabled')
             tp.pack(side='left', padx=2)
             col = ttk.Frame(fr); col.pack(side='left', padx=2, anchor='n')
@@ -251,6 +257,8 @@ class Editor:
             self.dica(bt2, 'Translate this line again WITHOUT Think (faster). The result goes into the box on the left;\nnothing is saved until you press Save page.')
             rec['bt'] = bt; rec['bt2'] = bt2
             if (n, u) in self.marcas:
+                if self.motivos.get((n, u)):
+                    ttk.Label(fr, text=self.motivos[(n, u)], wraplength=240, justify='left', foreground='#c62828', font=('Segoe UI', 9, 'bold')).pack(side='left', anchor='n', padx=4)
                 bu = ttk.Button(fr, text='Unmark', width=7, command=lambda r=rec: self.desmarcar(r)); bu.pack(side='left', anchor='n', padx=(0, 2))
                 ant = self.marcas[(n, u)]
                 bv = ttk.Button(fr, text='Was', width=5, command=lambda r=rec, t=ant: self.usar_sug(r, t)); bv.pack(side='left', anchor='n')

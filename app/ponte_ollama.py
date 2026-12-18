@@ -469,8 +469,9 @@ def ler_marcas():
 
 def gravar_marcas(d):
     if not d:
-        try: os.remove(MARCAS)
-        except OSError: pass
+        for f_ in (MARCAS, MARCAS_MOTIVOS):
+            try: os.remove(f_)
+            except OSError: pass
         return
     os.makedirs(core.DADOS, exist_ok=True)
     with open(MARCAS, 'w', encoding='utf-8', newline='\n') as f:
@@ -1020,17 +1021,56 @@ SYSTEM_LEITOR = (
     "- wrong or opposite meaning; missing or invented content; garbled, truncated or repeated words;\n"
     "- wrong word for the context (for example a verb that does not fit), or a sentence that does not read as natural %s.\n"
     "Do NOT flag style preferences, synonyms, names kept in the original language, or small wording differences.\n"
-    "ANSWER with only the numbers of the lines that have a clear problem, separated by commas (example: 3, 7). "
+    "ANSWER with one line per problematic line, in this form:  <number>: <short reason written in %s, quoting the problematic word or phrase>\n"
+    "Example:  3: a frase \"termo\" nao faz sentido aqui (reason in the target language, quoting the text)\n"
     "If every line is fine, answer exactly: OK\n")
 
 
+MARCAS_MOTIVOS = os.path.join(core.DADOS, 'revisao_marcadas_motivos.txt')      # arquivo \t uid \t motivo (no idioma de destino)
+
+
+def ler_motivos_marcas():
+    d = {}
+    try:
+        with open(MARCAS_MOTIVOS, 'r', encoding='utf-8') as f:
+            for l in f.read().split('\n'):
+                p_ = l.split('\t', 2)
+                if len(p_) == 3 and p_[1].isdigit(): d[(p_[0], int(p_[1]))] = p_[2]
+    except OSError:
+        pass
+    return d
+
+
+_MOT_PT = (('placeholders changed', 'marcadores <<1>> ou tags perdidos/alterados'), ('HTML tags', 'tags HTML (<br>, <b> ...) perdidas ou alteradas'),
+           ('line breaks', 'quebras de linha diferentes do original'), ('empty translation', 'traducao vazia'),
+           ('garbled word', 'palavra inventada pelo modelo'), ('copied the separator', 'o separador "TAB" foi copiado para o texto'),
+           ('contains a TAB', 'o texto contem um TAB'), ('code', 'aparece texto de codigo que nao estava no original'))
+
+
+def motivo_idioma(m, idioma):
+    """Motivo tecnico no idioma de destino (so para portugues; nos outros fica em ingles)."""
+    if not str(idioma).lower().startswith(('brazilian', 'portuguese')): return m
+    for k, v in _MOT_PT:
+        if k in m: return v
+    return m
+
+
+def log_destaque(log, texto, motivo=False):
+    """Escreve no log em destaque na janela (frase em laranja, motivo em vermelho); no terminal fica texto normal."""
+    log((('\x05' if motivo else '\x04') + texto) if getattr(log, 'gui', False) else texto)
+
+
 def leitor_marcar(itens, motivo=''):
-    """itens: [(arquivo, uid, traducao_atual)] -> grava na lista de marcadas (sem repetir)."""
+    """itens: [(arquivo, uid, traducao_atual, motivo)] -> grava na lista de marcadas (sem repetir) e o motivo ao lado."""
     with _MARCAS_L:
-        m = ler_marcas(); novos = 0
-        for n, u, t in itens:
+        m = ler_marcas(); novos = 0; mot = []
+        for n, u, t, why in itens:
             if (n, u) not in m: m[(n, u)] = t; novos += 1
+            mot.append('%s\t%d\t%s\n' % (n, u, (why or '').replace('\t', ' ').replace('\n', ' ')))
         if novos: gravar_marcas(m)
+        if mot:
+            os.makedirs(core.DADOS, exist_ok=True)
+            with open(MARCAS_MOTIVOS, 'a', encoding='utf-8', newline='\n') as f: f.write(''.join(mot))
     return novos
 
 
@@ -1053,42 +1093,57 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
     def ler_um(u, lote):
         cu = dict(base); cu['url'] = u; cu['urls'] = [u]
         user = '\n'.join('%d. ORIGINAL: %s\nTRANSLATION: %s' % (k + 1, en, pt) for k, (_n, _u, en, pt) in enumerate(lote))
-        r = _chat_seguro(cu, SYSTEM_LEITOR % (cfg.get('origem', 'English'), cfg['idioma'], cfg['idioma']), user, parar)
+        r = _chat_seguro(cu, SYSTEM_LEITOR % (cfg.get('origem', 'English'), cfg['idioma'], cfg['idioma'], cfg['idioma']), user, parar)
         if r is None: return None
         r = limpar_resposta(r)
         if re.fullmatch(r'\W*OK\W*', r.strip(), flags=re.I): return []
-        return sorted({int(x) for x in re.findall(r'\d+', r) if 1 <= int(x) <= len(lote)})
+        out = {}
+        for ln in r.split('\n'):
+            m_ = re.match(r'^\W*(\d+)\s*[:.)\-\u2013]\s*(.*)$', ln.strip())
+            if m_ and 1 <= int(m_.group(1)) <= len(lote): out.setdefault(int(m_.group(1)), m_.group(2).strip())
+        if not out:         # respondeu so com numeros
+            for x in re.findall(r'\d+', r):
+                if 1 <= int(x) <= len(lote): out.setdefault(int(x), '')
+        return out
 
     def trabalhar(u, fila):
         while not parar.is_set():
             with lock:
                 if not fila: return
                 lote = [fila.pop() for _ in range(min(tam, len(fila)))]
-            meca = [(n, uid, pt) for (n, uid, en, pt) in lote if (lambda m_: m_ and not m_.startswith('unexpected length'))(motivo_invalido(en, pt))]
-            ids_meca = {(n, uid) for n, uid, _ in meca}
+            meca = []
+            for (n, uid, en, pt) in lote:
+                m_ = motivo_invalido(en, pt)
+                if m_ and not m_.startswith('unexpected length'): meca.append((n, uid, pt, motivo_idioma(m_, cfg['idioma'])))
+            ids_meca = {(n, uid) for n, uid, _, _ in meca}
             resto = [x for x in lote if (x[0], x[1]) not in ids_meca]
-            marcar = list(meca); n_mod = 0
+            marcar = list(meca); n_mod = 0; caiu = False
             if resto:
                 try:
                     res = ler_um(u, resto)
                 except Parar:
                     return
                 except core.PonteErro as e:
-                    with lock: log('Reader: server %s has a problem (%s).' % (u, str(e)[:100]))
-                    with lock: fila.extend(lote)
-                    return
+                    with lock:
+                        log('Reader: server %s has a problem (%s).' % (u, str(e)[:100]))
+                        fila.extend(resto)          # o que o modelo nao leu volta para a fila; as marcas por tags ja valem
+                    resto = []; caiu = True
                 if res is None:
                     resto = []          # sem resposta: nao conta como lida (tenta de novo depois)
                 else:
-                    for k in res:
-                        n, uid, en, pt = resto[k - 1]; marcar.append((n, uid, pt)); n_mod += 1
+                    for k, mot in sorted(res.items()):
+                        n, uid, en, pt = resto[k - 1]; marcar.append((n, uid, pt, mot or '?')); n_mod += 1
             lidos = [x for x in lote if resto or (x[0], x[1]) in ids_meca]
             if lidos:
                 novos = leitor_marcar(marcar)
                 with lock:
+                    for n_, u_, pt_, mot_ in marcar:
+                        log_destaque(log, 'Reader marked U%07d (%s):  "%s"' % (u_, n_, pt_[:140]))
+                        log_destaque(log, '    -> %s' % mot_, motivo=True)
                     tot['lidas'] += len(lidos); tot['meca'] += len(meca); tot['modelo'] += n_mod
                     lidas.update(x[1] for x in lidos)
                     with open(LEITOR_LIDAS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x[1] for x in lidos))
+            if caiu: return
 
     ult_log = [time.time()]
     while not parar.is_set():
@@ -3552,7 +3607,12 @@ def gui():
         dado = None
         if SENT[0] in m and SENT[2] in m:
             m, resto = m.split(SENT[0], 1); dado = resto.split(SENT[2], 1)[0].split(SENT[1])
-        txt.insert('end', m)
+        if m.startswith('\x04'):
+            txt.insert('end', m[1:], ('destaque',)); txt.tag_configure('destaque', foreground='#b45f06', font=('Segoe UI', 9, 'bold'))
+        elif m.startswith('\x05'):
+            txt.insert('end', m[1:], ('motivo',)); txt.tag_configure('motivo', foreground='#c62828', font=('Segoe UI', 9, 'bold'))
+        else:
+            txt.insert('end', m)
         if dado and len(dado) == 3:
             marcas_n[0] += 1; tg = 'marca%d' % marcas_n[0]
             txt.insert('end', '\n    [mark to manual review]', (tg,))
