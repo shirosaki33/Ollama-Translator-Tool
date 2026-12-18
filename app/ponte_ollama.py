@@ -449,6 +449,29 @@ def exemplo_marcavel(log, texto, arq, uid, antes):
     log(texto)
 
 
+def ler_marcas():
+    """{(arquivo, uid): texto_anterior} das linhas marcadas (no log ou no Editor) para revisar de novo."""
+    d = {}
+    try:
+        with open(MARCAS, 'r', encoding='utf-8') as f:
+            for l in f.read().split('\n'):
+                p_ = l.split('\t', 2)
+                if len(p_) == 3 and p_[1].isdigit(): d[(p_[0], int(p_[1]))] = p_[2]
+    except OSError:
+        pass
+    return d
+
+
+def gravar_marcas(d):
+    if not d:
+        try: os.remove(MARCAS)
+        except OSError: pass
+        return
+    os.makedirs(core.DADOS, exist_ok=True)
+    with open(MARCAS, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(''.join('%s\t%d\t%s\n' % (n, u, t) for (n, u), t in sorted(d.items())))
+
+
 def aplicar_marcas(cfg, log=print):
     """Linhas marcadas pelo usuario: volta ao texto de antes e tira de 'revisadas' para o proximo Review pegar de novo."""
     if not os.path.isfile(MARCAS): return 0

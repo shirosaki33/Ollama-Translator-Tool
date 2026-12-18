@@ -11,7 +11,7 @@ BANCO_IMP = os.path.join(core.DADOS, 'banco_importados.txt')    # vindas do banc
 DB_CAMINHOS = [os.path.join(core.AQUI, 'baixados', 'SWToR', 'translate_pt.db3'),
                os.path.join(core.AQUI, 'translate_pt.db3')]
 FILTROS = ['All lines', 'Untranslated', 'Translated', 'Has short version', 'Think queue (bad short lines)',
-           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)']
+           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)', 'Marked for review']
 RE_TAG = re.compile(r'^\s*\[[^\]]{1,60}\]')
 TODOS = '(all files)'
 
@@ -49,6 +49,7 @@ class Editor:
         self.manual = _ler_ids(MANUAIS); self.banco = _ler_ids(BANCO_IMP) - self.manual
         self.curtas = {u: core.esc(t) for u, t in core.ler_curtas().items()}
         self.fila = ol.ler_fila_think() or set()
+        self.marcas = ol.ler_marcas()
         self.db = achar_banco(); self.sug = {}
         self.itens = []; self.pag = 0; self.linhas_ui = []; self.sujo = False
         self.arqs = {}
@@ -144,6 +145,7 @@ class Editor:
         if filtro == FILTROS[5]: return bool(RE_TAG.match(en))
         if filtro == FILTROS[6]: return u in self.manual
         if filtro == FILTROS[7]: return u in self.banco
+        if filtro == FILTROS[8]: return (nome, u) in self.marcas
         return True
 
     def trocou_cat(self):
@@ -157,6 +159,7 @@ class Editor:
         c, sel = self.rev.get(self.v_cat.get(), self.v_cat.get()), self.v_arq.get()
         nomes = self.arqs.get(c, []) if sel == TODOS else [sel]
         filtro, busca, lado = self.v_filtro.get(), self.v_busca.get().strip().lower(), self.v_lado.get()
+        self.marcas = self.ol.ler_marcas()
         itens = []
         for n in nomes:
             a = self.arquivo(n)
@@ -233,6 +236,7 @@ class Editor:
             if u in self.curtas: inf.append('short %d B' % len(core.unesc(self.curtas[u]).encode('utf-8')))
             if trav: inf.append('LOCKED (in use by the translation/review)')
             if self.pendente(a, u): inf.append('UNTRANSLATED')
+            if (n, u) in self.marcas: inf.append('MARKED for review')
             if u in self.manual: inf.append('edited by you')
             if u in self.banco: inf.append('from database')
             if u in self.fila: inf.append('think queue')
@@ -246,6 +250,15 @@ class Editor:
             bt2 = ttk.Button(fr, text='Redo', width=6, command=lambda r=rec: self.refazer_think(r, False)); bt2.pack(side='left', anchor='n', padx=(0, 2))
             self.dica(bt2, 'Translate this line again WITHOUT Think (faster). The result goes into the box on the left;\nnothing is saved until you press Save page.')
             rec['bt'] = bt; rec['bt2'] = bt2
+            if (n, u) in self.marcas:
+                bu = ttk.Button(fr, text='Unmark', width=7, command=lambda r=rec: self.desmarcar(r)); bu.pack(side='left', anchor='n', padx=(0, 2))
+                ant = self.marcas[(n, u)]
+                bv = ttk.Button(fr, text='Was', width=5, command=lambda r=rec, t=ant: self.usar_sug(r, t)); bv.pack(side='left', anchor='n')
+                self.dica(bv, 'Put the text from before the review back in the box:\n' + ant)
+                if trav: bu.state(['disabled']); bv.state(['disabled'])
+            else:
+                bm = ttk.Button(fr, text='Mark', width=5, command=lambda r=rec: self.marcar(r)); bm.pack(side='left', anchor='n')
+                self.dica(bm, 'Mark this line for the "Marked lines only" review (redone with Think)')
             if trav:
                 bt.state(['disabled']); bt2.state(['disabled'])
             tp.bind('<<Modified>>', lambda ev, r=rec: self.mod(r)); 
@@ -305,6 +318,16 @@ class Editor:
             except tk.TclError:
                 pass
         espera()
+
+    def marcar(self, rec):
+        m = self.ol.ler_marcas(); m[(rec['n'], rec['u'])] = rec['pt']
+        self.ol.gravar_marcas(m); self.marcas = m
+        self.l_st.config(text='U%07d marked. Use Review > "Marked lines only" to redo the marked lines with Think.' % rec['u'])
+
+    def desmarcar(self, rec):
+        m = self.ol.ler_marcas(); m.pop((rec['n'], rec['u']), None)
+        self.ol.gravar_marcas(m); self.marcas = m
+        self.l_st.config(text='U%07d unmarked.' % rec['u'])
 
     def usar_sug(self, rec, t):
         rec['tp'].delete('1.0', 'end'); rec['tp'].insert('1.0', t)
@@ -429,6 +452,11 @@ class Editor:
             ol.fila_think(remover=list(curtas_novas))
             self.fila -= set(curtas_novas)
         novos_all = novos | set(curtas_novas)
+        if novos:       # o que voce salvou aqui nao precisa mais ser revisado: sai da lista de marcadas
+            m_ = ol.ler_marcas(); ant_ = len(m_)
+            for n_, lst_ in por_arq.items():
+                for u_, _nv in lst_: m_.pop((n_, u_), None)
+            if len(m_) != ant_: ol.gravar_marcas(m_); self.marcas = m_
         _anexar_ids(ol.FEITOS, novos_all); _anexar_ids(ol.REVISADOS, novos_all); _anexar_ids(MANUAIS, novos_all)
         self.feitos |= novos_all; self.manual |= novos_all; self.banco -= novos_all
         self.sujo = False
