@@ -413,6 +413,9 @@ def eh_lixo(orig, nova):
     return None
 
 
+RE_HTML = re.compile(r'</?[A-Za-z][^<>]{0,80}>')       # tags como <br>, <b>, </font>: tem de continuar iguais na traducao
+
+
 def motivo_invalido(orig, nova):
     """None se a traducao serve; senao, o motivo da recusa."""
     if not nova.strip(): return 'empty translation'
@@ -421,6 +424,8 @@ def motivo_invalido(orig, nova):
     if '\t' in nova: return 'translation contains a TAB'
     if collections.Counter(core.RE_MARC.findall(orig)) != collections.Counter(core.RE_MARC.findall(nova)):
         return 'placeholders changed (<<1>>, tags etc.)'
+    if collections.Counter(RE_HTML.findall(orig)) != collections.Counter(RE_HTML.findall(nova)):
+        return 'HTML tags changed or lost (<br>, <b> ...)'
     if orig.count('\\n') != nova.count('\\n'):
         return 'line breaks: original %d, translation %d' % (orig.count('\\n'), nova.count('\\n'))
     if len(orig) >= 15 and not (0.25 * len(orig) <= len(nova) <= 4 * len(orig) + 40):
@@ -1004,6 +1009,122 @@ RETRY = {'temperature': 0.6, 'repeat_penalty': 1.15, 'seed': 7}
 
 
 CFG_TELA = None     # preenchido pela janela principal: o Editor usa para pegar os servidores/modelo atuais
+
+
+LEITOR_LIDAS = os.path.join(core.DADOS, 'leitor_lidas.txt')      # linhas que o Leitor ja leu (nao le de novo)
+_MARCAS_L = threading.Lock()
+SYSTEM_LEITOR = (
+    "You are a strict quality checker of video game localization (%s -> %s) for Star Wars: The Old Republic.\n"
+    "You receive numbered lines; each has the ORIGINAL text and its TRANSLATION. Find only CLEAR problems in the translation:\n"
+    "- part of the original left untranslated, or a name half translated and half not (mixed languages);\n"
+    "- wrong or opposite meaning; missing or invented content; garbled, truncated or repeated words;\n"
+    "- wrong word for the context (for example a verb that does not fit), or a sentence that does not read as natural %s.\n"
+    "Do NOT flag style preferences, synonyms, names kept in the original language, or small wording differences.\n"
+    "ANSWER with only the numbers of the lines that have a clear problem, separated by commas (example: 3, 7). "
+    "If every line is fine, answer exactly: OK\n")
+
+
+def leitor_marcar(itens, motivo=''):
+    """itens: [(arquivo, uid, traducao_atual)] -> grava na lista de marcadas (sem repetir)."""
+    with _MARCAS_L:
+        m = ler_marcas(); novos = 0
+        for n, u, t in itens:
+            if (n, u) not in m: m[(n, u)] = t; novos += 1
+        if novos: gravar_marcas(m)
+    return novos
+
+
+def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
+    """LEITOR: le o que ja foi traduzido (sem alterar nada) e marca as frases estranhas para 'Marked lines only' (refeitas com Think).
+    1) confere sem modelo: tags <br>/<b>, <<1>>, lixo;  2) um modelo le original+traducao e aponta so os erros claros.
+    Roda nos PCs 'Reader only'; sem nenhum, usa os PCs ativos (modo avulso). Termina quando a tarefa principal acaba e nao ha mais o que ler."""
+    parar = parar or threading.Event()
+    urls = list(cfg.get('leitores') or [])
+    if not urls and standalone: urls = list(cfg.get('urls') or [cfg['url']])
+    if not urls: return
+    base = dict(cfg); base['think_rev'] = False; base.pop('_pool', None)
+    base['glossario'] = carregar_glossario(cfg.get('idioma'))
+    pasta = cfg['pasta']
+    tam = max(5, min(30, int(cfg.get('lote_max') or 20)))
+    lidas = carregar_set(LEITOR_LIDAS); lock = threading.Lock()
+    tot = dict(lidas=0, meca=0, modelo=0)
+    log('Reader: started on %d PC(s). It only reads and marks lines (Edit translations > Show > "Marked for review").' % len(urls))
+
+    def ler_um(u, lote):
+        cu = dict(base); cu['url'] = u; cu['urls'] = [u]
+        user = '\n'.join('%d. ORIGINAL: %s\nTRANSLATION: %s' % (k + 1, en, pt) for k, (_n, _u, en, pt) in enumerate(lote))
+        r = _chat_seguro(cu, SYSTEM_LEITOR % (cfg.get('origem', 'English'), cfg['idioma'], cfg['idioma']), user, parar)
+        if r is None: return None
+        r = limpar_resposta(r)
+        if re.fullmatch(r'\W*OK\W*', r.strip(), flags=re.I): return []
+        return sorted({int(x) for x in re.findall(r'\d+', r) if 1 <= int(x) <= len(lote)})
+
+    def trabalhar(u, fila):
+        while not parar.is_set():
+            with lock:
+                if not fila: return
+                lote = [fila.pop() for _ in range(min(tam, len(fila)))]
+            meca = [(n, uid, pt) for (n, uid, en, pt) in lote if (lambda m_: m_ and not m_.startswith('unexpected length'))(motivo_invalido(en, pt))]
+            ids_meca = {(n, uid) for n, uid, _ in meca}
+            resto = [x for x in lote if (x[0], x[1]) not in ids_meca]
+            marcar = list(meca); n_mod = 0
+            if resto:
+                try:
+                    res = ler_um(u, resto)
+                except Parar:
+                    return
+                except core.PonteErro as e:
+                    with lock: log('Reader: server %s has a problem (%s).' % (u, str(e)[:100]))
+                    with lock: fila.extend(lote)
+                    return
+                if res is None:
+                    resto = []          # sem resposta: nao conta como lida (tenta de novo depois)
+                else:
+                    for k in res:
+                        n, uid, en, pt = resto[k - 1]; marcar.append((n, uid, pt)); n_mod += 1
+            lidos = [x for x in lote if resto or (x[0], x[1]) in ids_meca]
+            if lidos:
+                novos = leitor_marcar(marcar)
+                with lock:
+                    tot['lidas'] += len(lidos); tot['meca'] += len(meca); tot['modelo'] += n_mod
+                    lidas.update(x[1] for x in lidos)
+                    with open(LEITOR_LIDAS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x[1] for x in lidos))
+
+    ult_log = [time.time()]
+    while not parar.is_set():
+        feitos = carregar_feitos(); fila = []
+        nomes = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_') and categoria_de(n) in cfg['cats']] if os.path.isdir(pasta) else []
+        for n in nomes:
+            if len(fila) >= 600: break
+            po_ = os.path.join(core.ORIG, n)
+            if not os.path.isfile(po_): continue
+            try:
+                orig = {l[1]: l[2] for l in ler_arquivo(po_) if l[0] == 'U'}
+                for l in ler_arquivo(os.path.join(pasta, n)):
+                    if l[0] == 'U' and l[1] in feitos and l[1] not in lidas and l[2] != orig.get(l[1], l[2]) and orig.get(l[1]):
+                        fila.append((n, l[1], orig[l[1]], l[2]))
+            except OSError:
+                continue
+        if fila:
+            antes_ = tot['lidas']
+            ths = [threading.Thread(target=trabalhar, args=(u, fila), daemon=True) for u in urls]
+            for t in ths: t.start()
+            for t in ths: t.join()
+            if tot['lidas'] == antes_ and not parar.is_set():       # ninguem conseguiu ler nada (servidor fora / sem resposta): nao fica girando
+                if standalone: log('Reader: no usable answer from the server(s); stopped. Run it again later.'); break
+                for _ in range(30):
+                    if parar.is_set() or (fim_ev is not None and fim_ev.is_set()): break
+                    time.sleep(1)
+                continue
+            if time.time() - ult_log[0] > 60:
+                log('Reader: %d line(s) read, %d marked (%d by tags/placeholders, %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
+                ult_log[0] = time.time()
+            continue
+        if standalone or (fim_ev is not None and fim_ev.is_set()): break
+        for _ in range(30):                      # nada novo para ler: espera (a traducao continua gerando linhas)
+            if parar.is_set() or (fim_ev is not None and fim_ev.is_set()): break
+            time.sleep(1)
+    log('Reader: finished. %d line(s) read, %d marked (%d by tags/placeholders, %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
 
 
 def retraduzir_think(cfg, en, parar=None, think=True):
@@ -2814,8 +2935,11 @@ def gui():
         lista = [] if nao_local.get() else [local_url()]
         for pc in pcs:
             u = url_de(pc)
-            if pc['on'].get() and u and u not in lista: lista.append(u)
+            if pc['on'].get() and u and u not in lista and not pc['leitor'].get(): lista.append(u)
         return lista
+
+    def calc_leitores():
+        return [url_de(pc) for pc in pcs if pc['on'].get() and pc['leitor'].get() and url_de(pc)]
 
     def atualizar_ativos(*a):
         # so a thread da tela le os campos; o trabalho em andamento le esta copia (a cada ~0,5 s)
@@ -2871,7 +2995,7 @@ def gui():
                   ctx=tk.IntVar(value=d.get('ctx', pd['ctx'])), par=tk.IntVar(value=d.get('par', 1)),
                   lm=tk.IntVar(value=d.get('lm', pd['lote_max'])), open=d.get('open', True),
                   modelo=tk.StringVar(value=d.get('modelo', '')), think_on=tk.BooleanVar(value=bool(d.get('think_on', False))),
-                  think_niv=tk.StringVar(value=d.get('think_niv', 'medium')),
+                  think_niv=tk.StringVar(value=d.get('think_niv', 'medium')), leitor=tk.BooleanVar(value=bool(d.get('leitor', False))),
                   m=dict(todos=[], cap=set(), known=True, pref=d.get('modelo', '')))
         box = ttk.Frame(lista_pcs); box.pack(fill='x', pady=2)
         topo = ttk.Frame(box); topo.pack(fill='x')
@@ -2896,6 +3020,8 @@ def gui():
         ttk.Checkbutton(fth2, text='Think', variable=pc['think_on'],
                         command=lambda: refiltrar(pc['m'], pc['modelo'], pc['cb'], pc['think_on'])).pack(side='left')
         ttk.Combobox(fth2, textvariable=pc['think_niv'], values=NIVEIS_THINK, width=8, state='readonly').pack(side='left', padx=4)
+        ttk.Checkbutton(corpo, text='Reader only: does not translate; reads the translations and marks odd lines for review (test)',
+                        variable=pc['leitor'], command=atualizar_ativos).grid(row=5, column=0, columnspan=6, sticky='w', pady=2)
         bo = ttk.Button(corpo, text='Optimize this PC', command=lambda: otimizar_pc(pc))
         bo.grid(row=4, column=0, columnspan=3, sticky='w', pady=4)
         ocupados.append(bo)
@@ -3029,7 +3155,8 @@ def gui():
             ctx=num(ctx, pd['ctx']), paralelo=num(par, 1), lote_max=num(lm, pd['lote_max']),
             pcs=[dict(addr=p['addr'].get().strip(), on=bool(p['on'].get()), ctx=num(p['ctx'], pd['ctx']),
                       par=num(p['par'], 1), lm=num(p['lm'], pd['lote_max']), open=p['open'],
-                      modelo=p['modelo'].get() or p['m']['pref'], think_on=bool(p['think_on'].get()), think_niv=p['think_niv'].get()) for p in pcs]))
+                      modelo=p['modelo'].get() or p['m']['pref'], think_on=bool(p['think_on'].get()), think_niv=p['think_niv'].get(),
+                      leitor=bool(p['leitor'].get())) for p in pcs]))
 
     def cfg_tela(urls=None):
         try: guardar()
@@ -3050,6 +3177,7 @@ def gui():
                 perfis[u] = dict(ctx=num(p['ctx'], pd['ctx']), paralelo=num(p['par'], 1), lote_max=num(p['lm'], pd['lote_max']),
                                  modelo=p['modelo'].get(), think=think_ef(p['think_on'], p['think_niv']))
         cfg['candidatos'] = list(perfis)
+        cfg['leitores'] = calc_leitores()
         cfg['ativos'] = lambda: list(ativos_atual['v'])
         cfg['perfis'] = perfis
         for u_ in cfg['urls']:                      # modelo geral = o do primeiro servidor ativo (cada PC usa o seu)
@@ -3061,6 +3189,7 @@ def gui():
         """Roda fn() em segundo plano, com os botoes de trabalho desligados. edit_livre: traducao/Review deixam o Edit translations
         aberto (so os arquivos em uso ficam bloqueados); as outras tarefas bloqueiam tudo."""
         parar.clear(); estado['rodando'] = True
+        fim_ev = estado['fim_ev'] = threading.Event()
         liberar_tudo()
         if not edit_livre:
             with _BLOQ_L: _BLOQ_TUDO[0] = True
@@ -3076,7 +3205,7 @@ def gui():
             except Exception as e:
                 q.put(('erro', str(e)))
             finally:
-                liberar_tudo()
+                liberar_tudo(); fim_ev.set()
         threading.Thread(target=t, daemon=True).start()
 
     def prog(fr, m): q.put(('p', (fr, m)))
@@ -3183,12 +3312,18 @@ def gui():
             core.importar_zip(cam, log, p)
         passo_jogo('Load translation zip', trabalho)
 
+    def iniciar_leitor(cfg):
+        """Se ha PC 'Reader only' ligado, ele le o que a tarefa vai traduzindo/revisando e marca as frases estranhas."""
+        if not cfg.get('leitores'): return
+        fim_ev = estado.get('fim_ev')
+        threading.Thread(target=lambda: leitor_rodar(cfg, log, parar, fim_ev), daemon=True).start()
+
     def iniciar():
         cfg = cfg_tela()
         if not cfg['cats']:
             messagebox.showinfo('Start', 'Select at least one part to translate.'); return
         pausa_limpar(); estado['tarefa'] = None
-        executar(lambda: rodar(cfg, log, prog, parar), edit_livre=True); atualizar_pausa()
+        executar(lambda: rodar(cfg, log, prog, parar), edit_livre=True); iniciar_leitor(cfg); atualizar_pausa()
 
     def testar():
         cfg = cfg_tela()
@@ -3203,6 +3338,7 @@ def gui():
                    gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
         if m == 'marked': cfg['think_rev'] = True
         if op.get('cats'): cfg['cats'] = list(op['cats'])
+        if m == 'reader': cfg['think_rev'] = False
         if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
             messagebox.showinfo('Review', 'Think is checked, but no PC has Think turned on (checkbox next to Context).', parent=pai or root); return False
         if not cfg['cats']:
@@ -3224,7 +3360,12 @@ def gui():
                     if m == 'marked' and not parar.is_set():
                         try: os.remove(MARCAS_ATIVAS)
                         except OSError: pass
+        if m == 'reader':
+            def leitura():
+                leitor_rodar(cfg, log, parar, None, standalone=True)
+            executar(leitura, edit_livre=True); atualizar_pausa(); return True
         executar(tarefa, edit_livre=guardavel)
+        if m in ('full', 'fix'): iniciar_leitor(cfg)
         atualizar_pausa()
         return True
 
@@ -3273,6 +3414,7 @@ def gui():
         modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
         modo_('Marked lines only - lines you clicked "[mark ...]" on in the log: restored and redone WITH Think', 'marked')
+        modo_('Reader (test) - only reads the translations and marks odd lines (tags, wrong meaning...); changes nothing', 'reader')
         ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
                   foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
         # ---- 2) opcoes gerais
@@ -3285,6 +3427,7 @@ def gui():
             m_ = modo.get()
             for val, w in extras_.items(): w.state(['!disabled'] if m_ == val else ['disabled'])
             w_think.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
+            if m_ == 'reader': usar_think.set(False)
             w_pular.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
             if m_ == 'marked': usar_think.set(True)
         modo.trace_add('write', atualizar_); atualizar_()
