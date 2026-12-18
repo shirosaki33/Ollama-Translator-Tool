@@ -391,9 +391,13 @@ def brusca(antes, depois):
     return bool(pa) and len(pd) < 0.75 * len(pa)
 
 
+RE_LIXO = re.compile(r'(?i)\b(?:do|de)get\w*\b')      # palavras inventadas pelo modelo no lugar de "do/de" (ex.: "dogeto", "degeta")
+
+
 def motivo_invalido(orig, nova):
     """None se a traducao serve; senao, o motivo da recusa."""
     if not nova.strip(): return 'empty translation'
+    if RE_LIXO.search(nova) and not RE_LIXO.search(orig): return 'garbled word made up by the model (e.g. "doget")'
     if '\t' in nova: return 'translation contains a TAB'
     if collections.Counter(core.RE_MARC.findall(orig)) != collections.Counter(core.RE_MARC.findall(nova)):
         return 'placeholders changed (<<1>>, tags etc.)'
@@ -409,6 +413,27 @@ def valido(orig, nova):
 
 
 MOTIVOS = {}   # uid -> motivo da ultima recusa
+
+
+def reenfileirar_lixo(cfg, log):
+    """Acha traducoes ja gravadas com palavras inventadas (RE_LIXO) nas categorias escolhidas e as devolve para a fila
+    (tira de ollama_feitos / ollama_revisados): a traducao as refaz. -> quantidade."""
+    pasta = cfg['pasta']
+    if not os.path.isdir(pasta): return 0
+    feitos = carregar_feitos(); ruins = set()
+    for n in sorted(os.listdir(pasta)):
+        if not n.lower().endswith('.txt') or n.startswith('_') or categoria_de(n) not in cfg['cats']: continue
+        for l in ler_arquivo(os.path.join(pasta, n)):
+            if l[0] == 'U' and l[1] in feitos and RE_LIXO.search(l[2]): ruins.add(l[1])
+    if not ruins: return 0
+    for arq in (FEITOS, REVISADOS):
+        if not os.path.isfile(arq): continue
+        manter = [x for x in carregar_set(arq) if x not in ruins]
+        tmp = arq + '.tmp'
+        with open(tmp, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(manter)))
+        os.replace(tmp, arq)
+    log('Found %d translated line(s) with made-up words (e.g. "doget"): sent back to the queue to be translated again.' % len(ruins))
+    return len(ruins)
 
 
 def ler_falhas():
@@ -674,6 +699,7 @@ def rodar(cfg, log=print, prog=lambda f, m: None, parar=None):
     pasta = cfg['pasta']
     preparar_pasta(pasta, log)
     cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
+    reenfileirar_lixo(cfg, log)
     feitos = carregar_feitos()
     nomes = [n for n in nomes_origem() if categoria_de(n) in cfg['cats']]
     nomes.sort(key=lambda n: (ORDEM.index(categoria_de(n)) if categoria_de(n) in ORDEM else 99, n))
@@ -1179,6 +1205,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         except Parar:
             log('Stopped by user. Progress was saved; run again to continue.')
             return dict(mudou=0, feitas=0)
+    n_lixo = 0 if gfix else reenfileirar_lixo(cfg, log)
+    if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
     pular = set()
     if pular_f:
