@@ -807,6 +807,9 @@ def _rev_core(cfg, itens, ok, parar):
             if cfg.get('gloss_fix'):    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
+            elif ok[it[0]] != it[2]:    # revisao normal: e polimento, nao reescrita. Mudou demais uma frase que ja estava traduzida -> descarta
+                import difflib
+                if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.75: continue
             novo[it[0]] = res[n]
     return novo, True
 
