@@ -13,6 +13,7 @@ FEITOS = os.path.join(core.DADOS, 'ollama_feitos.txt')
 FALHAS = os.path.join(core.DADOS, 'ollama_falhas.txt')
 REVISADOS = os.path.join(core.DADOS, 'ollama_revisados.txt')
 GLOSS_FEITOS = os.path.join(core.DADOS, 'ollama_gloss_feitos.txt')    # Glossary fix: linhas ja feitas (para continuar depois de parar)
+REV_REFAZER = os.path.join(core.DADOS, 'ollama_refazer_feitos.txt')    # 'Redo review': linhas ja refeitas (para continuar depois de parar)
 REV_FALHAS = os.path.join(core.DADOS, 'ollama_revisao_falhas.txt')     # linhas que o modelo nao conseguiu revisar (sem resposta)
 UNID_REV = 240      # linhas por unidade de trabalho da revisao: varios PCs podem trabalhar no MESMO arquivo
 GLOSS_DIR = os.path.join(os.path.dirname(core.__file__), 'glossarios')   # um glossario por idioma de destino, junto do modulo do jogo
@@ -1224,6 +1225,11 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     n_lixo = 0 if gfix else reenfileirar_lixo(cfg, log)
     if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
+    refazer = bool(cfg.get('refazer_rev')) and not gfix
+    if refazer:         # revisa de novo tambem o que ja foi revisado; o que ja foi refeito nesta rodada (se pausada) fica de fora
+        revs = carregar_set(REV_REFAZER)
+        log('Redo review: lines that were already reviewed are reviewed again%s.'
+            % ((' (%d already redone in this round are skipped)' % len(revs)) if revs else ''))
     pular = set()
     if pular_f:
         fal_ = ler_falhas()
@@ -1273,7 +1279,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     plano = [p for p in plano if p[3]]
     total = sum(len(p[3]) for p in plano)
     if not total:
-        log('Nothing to review (only translated, not yet reviewed lines are included).'); return dict(mudou=0, feitas=0)
+        log('Nothing to review (only translated, not yet reviewed lines are included). Tick "Redo review" to review them again.'); return dict(mudou=0, feitas=0)
     log('Review: %s lines to review in %d file(s). Model: %s' % (format(total, ','), len(plano), cfg['modelo']))
     est = dict(feitas=0, mudou=0, t0=time.time(), lotes=0)
     _T0[0] = est['t0']
@@ -1314,6 +1320,9 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                     revs.update(novos)
                     if gfix:
                         with open(GLOSS_FEITOS, 'a', encoding='ascii') as f:
+                            f.write(''.join('%d\n' % x for x in novos))
+                    if refazer:
+                        with open(REV_REFAZER, 'a', encoding='ascii') as f:
                             f.write(''.join('%d\n' % x for x in novos))
                     novos.clear()
                 if sem_resp:
@@ -1467,8 +1476,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             % (est['feitas'], total, max(0, total - est['feitas'])))
     elif arquivos:
         raise core.PonteErro('All servers went offline. Progress was saved; run again when they are back.')
-    elif gfix:
-        try: os.remove(GLOSS_FEITOS)         # terminou: a proxima rodada comeca do zero
+    elif gfix or refazer:
+        try: os.remove(GLOSS_FEITOS if gfix else REV_REFAZER)         # terminou: a proxima rodada comeca do zero
         except OSError: pass
     log('Review: %d lines checked, %d changed, in %s.' % (est['feitas'], est['mudou'], _hms(time.time() - est['t0'])))
     if gfix:
@@ -2755,11 +2764,13 @@ def gui():
                         variable=usar_think).pack(anchor='w', padx=20)
         ttk.Label(top, text='Think is slower, but reasons about each line. Translation itself never uses it.',
                   justify='left').pack(anchor='w', padx=36, pady=(0, 6))
-        modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False)
+        modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False)
         ttk.Separator(top).pack(fill='x', padx=12, pady=6)
         ttk.Label(top, text='What to do:').pack(anchor='w', padx=20)
         ttk.Radiobutton(top, text='Full review: the model re-reads every translation and improves the whole sentence',
                         variable=modo, value='full').pack(anchor='w', padx=28)
+        ttk.Checkbutton(top, text='Redo review: also review again the lines that were already reviewed (e.g. after changing the model)',
+                        variable=refazer_v).pack(anchor='w', padx=52)
         ttk.Radiobutton(top, text='Glossary fix: the model only corrects glossary terms, the rest of the sentence stays as it is',
                         variable=modo, value='fix').pack(anchor='w', padx=28)
         ttk.Checkbutton(top, text='Glossary fix: also check EVERY line that uses a glossary term (slower; off = only the lines the check flags)',
@@ -2777,6 +2788,7 @@ def gui():
         def ok_():
             cfg = cfg_tela()
             cfg['pular_falhas'] = bool(pular_f.get())
+            cfg['refazer_rev'] = bool(refazer_v.get()) and modo.get() == 'full'
             cfg['think_rev'] = bool(usar_think.get())
             cfg['gloss_fix'] = modo.get() == 'fix'; cfg['gloss_listar'] = modo.get() == 'list'; cfg['gloss_todas'] = modo.get() == 'fix' and bool(gl_todas.get())
             if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
