@@ -714,20 +714,36 @@ def construir_glossario_auto(cfg, log=print):
     """Aprende, com o que ja foi traduzido, os termos curtos que sempre ficaram iguais (>= 3 vezes, >= 70% com a mesma traducao).
     So usa termos que vale a pena lembrar dentro de frases: expressoes com varias palavras Capitalizadas, ou nome proprio
     de uma palavra so com 6+ letras. -> dict(multi={primeira_palavra: [(termo, trad)]}, uma={palavra: trad}, n=int)"""
-    feitos = carregar_feitos(); cont = {}
+    feitos = carregar_feitos(); cont = {}; corpo = []
     for n, linhas, orig in _pares_traduzidos(cfg):
         for l in linhas:
             if l[0] != 'U' or l[1] not in feitos: continue
             o = orig.get(l[1])
+            if o and len(o) >= 12: corpo.append(o)
             if not o or '\\n' in o or '<' in o or len(o) > 40 or len(o) < 4: continue
             pal = o.split()
             if len(pal) > 4 or not any(c.isalpha() for c in o): continue
             if l[2] == o and (len(pal) < 2 or not all(w[:1].isupper() for w in pal if len(w) > 3)): continue    # mantido em ingles so conta para NOMES (varias palavras Capitalizadas)
             cont.setdefault(o, collections.Counter())[l[2]] += 1
     multi, uma, achados = {}, {}, []
+    # nomes (varias palavras Capitalizadas) que aparecem 1-2 vezes como texto inteiro: entram se forem MENCIONADOS dentro de outra frase
+    # (ex.: o item "Grand Crystals Pack" e a frase "Found in the Grand Crystals Pack."), com uma traducao so
+    cand = {}
+    for o, c in cont.items():
+        pal = o.split()
+        if sum(c.values()) < 3 and len(c) == 1 and len(pal) >= 2 and all(w[:1].isupper() for w in pal if len(w) > 3):
+            m = RE_PAL.match(pal[0])
+            if m: cand.setdefault(m.group(0), []).append(o)
+    usado = set()
+    if cand:
+        for texto in corpo:
+            for w in set(RE_PAL.findall(texto)):
+                for o in cand.get(w, ()):
+                    if o not in usado and o != texto and o in texto: usado.add(o)
     for o, c in cont.items():
         tot = sum(c.values()); t, k = c.most_common(1)[0]
-        if tot < 3 or k < 2 or k < 0.7 * tot: continue
+        unico = tot < 3 and o in usado          # nome visto 1-2 vezes mas mencionado em outras frases: entra mesmo assim
+        if not unico and (tot < 3 or k < 2 or k < 0.7 * tot): continue
         pal = o.split()
         if len(pal) >= 2:
             if not all(w[:1].isupper() for w in pal if len(w) > 3): continue
@@ -2970,7 +2986,7 @@ def gui():
     pausando = {'v': False}        # True quando o Review esta sendo PAUSADO (ou a janela foi fechada): o estado fica guardado para retomar
     ativos_atual = {'v': (local_url(),)}
     nao_local = tk.BooleanVar(value=bool(salvo.get('nao_local', salvo.get('so_rede', False))))
-    leitor_local = tk.BooleanVar(value=bool(salvo.get('leitor_local', False)))
+    leitor_local = tk.BooleanVar(value=False)        # opcao 'Reader only' por PC removida (o Leitor so roda pelo Review > Reader)
     if salvo.get('jogo_raiz'):                  # pasta/.exe do jogo escolhida antes (por jogo)
         try: core.definir_raiz(salvo['jogo_raiz'])
         except Exception: pass
@@ -3068,8 +3084,7 @@ def gui():
         atualizar_ativos()
         bt_opt.state(['disabled'] if nao_local.get() or estado['rodando'] else ['!disabled'])
     ttk.Checkbutton(f, text="Don't use this PC", variable=nao_local, command=marcar_local).grid(row=6, column=0, columnspan=2, sticky='w', pady=3)
-    ttk.Checkbutton(f, text='Reader only (does not translate; reads the translations and marks odd lines - test)', variable=leitor_local,
-                    command=marcar_local).grid(row=7, column=0, columnspan=4, sticky='w', pady=3)
+
 
     cab = ttk.Frame(root); cab.pack(fill='x', **pad)
     ttk.Label(cab, text='Other PCs on the network').pack(side='left')
@@ -3086,7 +3101,7 @@ def gui():
                   ctx=tk.IntVar(value=d.get('ctx', pd['ctx'])), par=tk.IntVar(value=d.get('par', 1)),
                   lm=tk.IntVar(value=d.get('lm', pd['lote_max'])), open=d.get('open', True),
                   modelo=tk.StringVar(value=d.get('modelo', '')), think_on=tk.BooleanVar(value=bool(d.get('think_on', False))),
-                  think_niv=tk.StringVar(value=d.get('think_niv', 'medium')), leitor=tk.BooleanVar(value=bool(d.get('leitor', False))),
+                  think_niv=tk.StringVar(value=d.get('think_niv', 'medium')), leitor=tk.BooleanVar(value=False),
                   m=dict(todos=[], cap=set(), known=True, pref=d.get('modelo', '')))
         box = ttk.Frame(lista_pcs); box.pack(fill='x', pady=2)
         topo = ttk.Frame(box); topo.pack(fill='x')
@@ -3111,8 +3126,6 @@ def gui():
         ttk.Checkbutton(fth2, text='Think', variable=pc['think_on'],
                         command=lambda: refiltrar(pc['m'], pc['modelo'], pc['cb'], pc['think_on'])).pack(side='left')
         ttk.Combobox(fth2, textvariable=pc['think_niv'], values=NIVEIS_THINK, width=8, state='readonly').pack(side='left', padx=4)
-        ttk.Checkbutton(corpo, text='Reader only: does not translate; reads the translations and marks odd lines for review (test)',
-                        variable=pc['leitor'], command=atualizar_ativos).grid(row=5, column=0, columnspan=6, sticky='w', pady=2)
         bo = ttk.Button(corpo, text='Optimize this PC', command=lambda: otimizar_pc(pc))
         bo.grid(row=4, column=0, columnspan=3, sticky='w', pady=4)
         ocupados.append(bo)

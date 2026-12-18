@@ -15,6 +15,35 @@
 # Termos de jogo
 Weekly = Semanal
 Daily = Diário (masculino) ou Diária (feminino): concorde com o gênero da palavra que acompanha, ex. Daily Area = Área Diária, Daily Objectives = Objetivos Diários, Daily Mission = Missão Diária
+calls e call = chamar ou chamando dependendo do contexto da frase, use xingar quando o termo for explicitito para um xingamento girias não contam
+nerfherder = giria do star wars manter ele como nome original colocar "nerfherder" para destacar o sentido
+shuttle = transporte ou nave de transporte o termo correto vai depender do contexto da frase
 
-# Classes (Sith Warrior: classe avancada Marauder; ex. Sith Marauder = Devastador Sith)
+# Classes e classes avancadas (o jogo nao tem versao oficial em portugues: estes sao os nomes usados neste projeto).
+# Use o mesmo nome em jogador, habilidades, mestres de classe, missoes de classe, codex e interface. Plurais: acrescente "s" (Guardioes, Devastadores...).
+# --- Republica ---
+Jedi Knight = Cavaleiro Jedi
+Guardian = Guardião: quando for a classe avançada do Cavaleiro Jedi (plural Guardiões); guardião comum (quem protege/vigia algo) continua guardião
+Sentinel = Sentinela: quando for a classe avançada do Cavaleiro Jedi (plural Sentinelas)
+Jedi Consular = Consular Jedi
+Sage = Sábio: quando for a classe avançada do Consular Jedi (plural Sábios)
+Shadow = Sombra: quando for a classe avançada do Consular Jedi (plural Sombras); sombra comum (escuridão, silhueta) continua sombra
+Trooper = Soldado, variação troopers e o plural
+Commando = Comando: quando for a classe avançada do Soldado (plural Comandos)
+Vanguard = Vanguarda: quando for a classe avançada do Soldado (plural Vanguardas)
+Smuggler = Contrabandista
+Gunslinger = Pistoleiro: classe avançada do Contrabandista (plural Pistoleiros)
+Scoundrel = Canalha: classe avançada do Contrabandista (plural Canalhas)
+# --- Imperio ---
+Sith Warrior = Guerreiro Sith
+Juggernaut = Juggernaut: manter o nome original (classe avançada do Guerreiro Sith)
 Marauder = Devastador: quando for a classe Marauder (jogador, habilidades, mestres de classe, missoes de classe), use Devastador e nunca Saqueador; plural Devastadores. Saqueador so para saqueadores comuns (pessoas ou criaturas que saqueiam), sem relacao com a classe
+Sith Inquisitor = Inquisidor Sith
+Sorcerer = Feiticeiro: classe avançada do Inquisidor Sith (plural Feiticeiros; feminino Feiticeira)
+Assassin = Assassino: classe avançada do Inquisidor Sith (plural Assassinos); assassino comum continua assassino
+Bounty Hunter = Caçador de Recompensas
+Mercenary = Mercenário: classe avançada do Caçador de Recompensas (plural Mercenários); mercenário comum continua mercenário
+Powertech = Powertech: manter o nome original (classe avançada do Caçador de Recompensas)
+Imperial Agent = Agente Imperial
+Sniper = Atirador de Elite: classe avançada do Agente Imperial (plural Atiradores de Elite)
+Operative = Operativo: classe avançada do Agente Imperial (plural Operativos)

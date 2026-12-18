@@ -544,18 +544,44 @@ def _editar_auto(self):
     fr = ttk.Frame(top); fr.pack(fill='both', expand=True, padx=8)
     txt = tk.Text(fr, wrap='none', undo=True); sb = ttk.Scrollbar(fr, command=txt.yview); txt.configure(yscrollcommand=sb.set)
     sb.pack(side='right', fill='y'); txt.pack(side='left', fill='both', expand=True)
-    texto = ol.auto_texto()
-    if not texto:
-        texto = ''
-        self.log('Auto glossary is empty: it is built when you click Start / Continue or Review (needs translated text).')
-    txt.insert('1.0', texto)
+    txt.insert('1.0', ol.auto_texto())
+    st = ttk.Label(top, text=''); st.pack(anchor='w', padx=8)
+    def refazer():
+        """Reconstroi a lista com o que ja esta traduzido (pode levar alguns segundos) e mostra o resultado."""
+        if not getattr(ol, 'CFG_TELA', None): return
+        try: cfg = ol.CFG_TELA()
+        except Exception as e:
+            st.config(text='Could not read the settings: %s' % e); return
+        bt_re.config(state='disabled'); st.config(text='Building the auto glossary from the translated texts ...')
+        res = {}
+        def trab():
+            try: res['n'] = ol.construir_glossario_auto(cfg, lambda *a: None)['n']
+            except Exception as e: res['erro'] = str(e)
+        threading.Thread(target=trab, daemon=True).start()
+        def espera():
+            if not res:
+                try: top.after(400, espera)
+                except tk.TclError: pass
+                return
+            try:
+                bt_re.config(state='normal')
+                if 'n' in res:
+                    txt.delete('1.0', 'end'); txt.insert('1.0', ol.auto_texto())
+                    st.config(text='Done: %d term(s). Names that appear in other sentences are included.' % res['n'])
+                else:
+                    st.config(text='Failed: %s' % res['erro'][:150])
+            except tk.TclError:
+                pass
+        espera()
     def salvar_():
         n = ol.auto_salvar(txt.get('1.0', 'end-1c'))
         self.log('Auto glossary saved: %d term(s). Your changes are kept when it is rebuilt.' % n)
         top.destroy()
     fb = ttk.Frame(top); fb.pack(pady=8)
     ttk.Button(fb, text='Save', command=salvar_).pack(side='left', padx=6)
+    bt_re = ttk.Button(fb, text='Rebuild now', command=refazer); bt_re.pack(side='left', padx=6)
     ttk.Button(fb, text='Cancel', command=top.destroy).pack(side='left', padx=6)
+    if not txt.get('1.0', 'end-1c').strip(): top.after(300, refazer)         # vazio: monta agora, sem esperar o proximo Start/Review
 
 
 Editor.editar_auto = _editar_auto
