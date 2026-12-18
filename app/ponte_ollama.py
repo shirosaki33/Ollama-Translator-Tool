@@ -1182,8 +1182,10 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
     pular = set()
     if pular_f:
-        pular = set(ler_falhas()) | (set() if gfix else carregar_set(REV_FALHAS))
-        log('Skipping lines that failed before (%d known): they are not retried.' % len(pular))
+        fal_ = ler_falhas()
+        pular = set(fal_) | (set() if gfix else carregar_set(REV_FALHAS))
+        log('Skipping lines that failed before: %d in the selected categories (not retried).'
+            % sum(1 for u_, (n_, _m) in fal_.items() if categoria_de(n_) in cfg['cats']))
     nomes = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_')
              and categoria_de(n) in cfg['cats']]
     nomes.sort(key=lambda n: (ORDEM.index(categoria_de(n)) if categoria_de(n) in ORDEM else 99, n))
