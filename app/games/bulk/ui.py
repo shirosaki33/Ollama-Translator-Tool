@@ -12,6 +12,7 @@ def montar_painel(tk, ttk, topo, base, salvo, ordem, pad):
               'Each non-empty line (or CSV/TSV cell) with letters is translated; numbers, timestamps and blank lines stay as they are.\n'
               'Output goes to data\\bulk\\saida\\<folder name>; your original files are never touched.' % ' '.join(core_.EXTENSOES)
               ).pack(anchor='w', **pad)
+    if salvo.get('_extras'): salvo['_extras'](topo)       # opcoes comuns a todos os modulos (glossario automatico, consistencia)
     w['lpend'] = ttk.Label(topo, text='Pending: ...'); w['lpend'].pack(anchor='w', **pad)
     fb = ttk.Frame(topo); fb.pack(fill='x', **pad)
     def botao(texto, col, lin=0):

@@ -35,6 +35,7 @@ def montar_painel(tk, ttk, topo, base, salvo, ordem, pad):
         nome_vars[c_] = tk.BooleanVar(value=(c_ in ativos_)); nome_vars[c_].trace_add('write', gravar_nomes)
         ttk.Checkbutton(fn_, text=rot_, variable=nome_vars[c_]).pack(side='left', padx=8)
     ttk.Label(fn_, text='(names stay as in the game, only descriptions are translated; applied at Unpack, Check game update and Repack)').pack(side='left', padx=6)
+    if salvo.get('_extras'): salvo['_extras'](topo)       # opcoes comuns a todos os modulos (glossario automatico, consistencia)
     # pendencias e botoes de acao
     w['lpend'] = ttk.Label(topo, text='Pending: ...'); w['lpend'].pack(anchor='w', **pad)
     fb = ttk.Frame(topo); fb.pack(fill='x', **pad)

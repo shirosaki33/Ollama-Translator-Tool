@@ -2554,8 +2554,6 @@ def gui():
         atualizar_ativos()
         bt_opt.state(['disabled'] if nao_local.get() or estado['rodando'] else ['!disabled'])
     ttk.Checkbutton(f, text="Don't use this PC", variable=nao_local, command=marcar_local).grid(row=6, column=0, columnspan=2, sticky='w', pady=3)
-    ttk.Checkbutton(f, text='Auto glossary: reuse the translations already used for the same terms (consistency)',
-                    variable=auto_gloss).grid(row=5, column=0, columnspan=4, sticky='w', pady=3)
 
     cab = ttk.Frame(root); cab.pack(fill='x', **pad)
     ttk.Label(cab, text='Other PCs on the network').pack(side='left')
@@ -2895,12 +2893,6 @@ def gui():
                         variable=usar_think).pack(anchor='w', padx=20)
         ttk.Label(top, text='Think is slower, but reasons about each line. Translation itself never uses it.',
                   justify='left').pack(anchor='w', padx=36, pady=(0, 6))
-        ttk.Separator(top).pack(fill='x', padx=12, pady=6)
-        ttk.Label(top, text='Always on while ticked (translation and every review, kept for next time):').pack(anchor='w', padx=20)
-        ttk.Checkbutton(top, text='Auto glossary: reuse the translations already used for the same terms (also on the main window)',
-                        variable=auto_gloss).pack(anchor='w', padx=28)
-        ttk.Checkbutton(top, text='Consistency pass: at the end of every translation and review, identical short texts get the same translation',
-                        variable=consist_auto).pack(anchor='w', padx=28)
         modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False)
         ttk.Separator(top).pack(fill='x', padx=12, pady=6)
         ttk.Label(top, text='What to do:').pack(anchor='w', padx=20)
@@ -2985,6 +2977,14 @@ def gui():
         cur = dict(salvo)
         if cats_sel: cur['cats'] = [c_ for c_, v_ in cats_sel.items() if v_.get()]
         cur['repack_para'] = repack_para.get(); cur['ingles_resto'] = bool(ingles_resto.get())
+        def extras(pai):
+            fe = ttk.Frame(pai); fe.pack(fill='x', **pad)
+            ttk.Label(fe, text='Consistency:').pack(side='left')
+            ttk.Checkbutton(fe, text='Auto glossary', variable=auto_gloss).pack(side='left', padx=8)
+            ttk.Checkbutton(fe, text='Consistency pass', variable=consist_auto).pack(side='left', padx=8)
+            ttk.Label(fe, text='(while ticked, used in every translation and review: reuses the translations already chosen for the same terms, '
+                               'and at the end makes identical short texts match)').pack(side='left', padx=6)
+        cur['_extras'] = extras
         fr_raiz.pack(fill='x', after=fr_jogo, **pad)
         aplicar_raiz()
         pj = JOGO.montar_painel(tk, ttk, painel_jogo, base_jogo, cur, ORDEM, pad)
