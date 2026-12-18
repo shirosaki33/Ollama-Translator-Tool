@@ -877,6 +877,34 @@ def _chat_seguro(cfg, system, user, parar, extra=None):
 RETRY = {'temperature': 0.6, 'repeat_penalty': 1.15, 'seed': 7}
 
 
+CFG_TELA = None     # preenchido pela janela principal: o Editor usa para pegar os servidores/modelo atuais
+
+
+def retraduzir_think(cfg, en, parar=None, think=True):
+    """Traduz UMA frase (texto original escapado) de novo, direto: com Think (nivel 'low' se o PC nao tem Think) ou sem Think (think=False). -> texto traduzido."""
+    parar = parar or threading.Event()
+    cfg = dict(cfg); cfg['think_rev'] = bool(think)
+    perfis = {u: dict(p) for u, p in (cfg.get('perfis') or {}).items()}
+    for p in perfis.values():
+        if think and p.get('think', 'off') == 'off': p['think'] = 'low'
+    cfg['perfis'] = perfis
+    urls = [u for u in (cfg.get('urls') or [cfg['url']]) if u in perfis] or [cfg['url']]
+    cfg['url'] = urls[0]; cfg['urls'] = urls
+    cfg.pop('_pool', None)
+    cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
+    if cfg.get('auto_gloss'):
+        try: cfg['auto'] = construir_glossario_auto(cfg, lambda *x: None)
+        except Exception: pass
+    user = '1\t' + en
+    r = _chat_seguro(cfg, montar_system(cfg, user), user, parar)
+    if not r: raise core.PonteErro('no answer from the model')
+    res = interpretar(r, 1)
+    if 1 not in res: raise core.PonteErro('no usable answer from the model')
+    mot = motivo_invalido(en, res[1])
+    if mot and not mot.startswith('unexpected length'): raise core.PonteErro('answer rejected: ' + mot)
+    return res[1]
+
+
 def traduzir_lote(cfg, itens, parar):
     """itens: [(idx, uid, texto_esc)] -> (ok{idx: nova}, falhas[idx])"""
     if parar.is_set(): raise Parar()
@@ -3093,37 +3121,36 @@ def gui():
     def revisar_():
         """Janela de opcoes da revisao (mesmo sistema da janela 'Repack game files')."""
         top = tk.Toplevel(root); top.title('Review'); top.transient(root); top.grab_set()
-        ttk.Label(top, text='Review the translated texts (fixes failed lines first, then checks each translation).\n'
-                            'Texts can now be longer than the English original, so nothing is shortened.',
-                  justify='left').pack(anchor='w', padx=12, pady=8)
-        ttk.Checkbutton(top, text='Use Think in the review (each PC\'s Think level and model, next to its Context field)',
-                        variable=usar_think).pack(anchor='w', padx=20)
-        ttk.Label(top, text='Think is slower, but reasons about each line. Translation itself never uses it.',
-                  justify='left').pack(anchor='w', padx=36, pady=(0, 6))
         modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False)
-        ttk.Separator(top).pack(fill='x', padx=12, pady=6)
-        ttk.Label(top, text='What to do:').pack(anchor='w', padx=20)
-        ttk.Radiobutton(top, text='Full review: the model re-reads every translation and improves the whole sentence',
-                        variable=modo, value='full').pack(anchor='w', padx=28)
-        ttk.Checkbutton(top, text='Redo review: also review again the lines that were already reviewed (e.g. after changing the model)',
-                        variable=refazer_v).pack(anchor='w', padx=52)
-        ttk.Radiobutton(top, text='Glossary fix: the model only corrects glossary terms, the rest of the sentence stays as it is',
-                        variable=modo, value='fix').pack(anchor='w', padx=28)
-        ttk.Checkbutton(top, text='Glossary fix: also check EVERY line that uses a glossary term (slower; off = only the lines the check flags)',
-                        variable=gl_todas).pack(anchor='w', padx=52)
-        ttk.Radiobutton(top, text='Glossary check only: list the lines that break the glossary, change nothing',
-                        variable=modo, value='list').pack(anchor='w', padx=28)
-        ttk.Radiobutton(top, text='Consistency: identical original texts get the same translation (no model, fast; short texts only)',
-                        variable=modo, value='consist').pack(anchor='w', padx=28)
-        ttk.Radiobutton(top, text='Marked lines only: lines you clicked "[mark ...]" on in the log are restored and reviewed again WITH Think',
-                        variable=modo, value='marked').pack(anchor='w', padx=28)
-        ttk.Label(top, text='Glossary modes use the glossary of the current "Translate to" language. Lines already reviewed are included.\n'
-                            'The list is saved in dados\\glossario_erros.txt.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
-        ttk.Separator(top).pack(fill='x', padx=12, pady=6)
-        ttk.Checkbutton(top, text='Skip lines that already failed before (do not retry them; saves time)',
-                        variable=pular_f).pack(anchor='w', padx=20)
-        ttk.Label(top, text='Skips the "fix failed lines" step and the lines the model could not review last time.\n'
-                            'Leave it off to retry them.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
+        # ---- 1) o que fazer (um grupo por modo; a opcao extra de cada modo fica logo abaixo dele)
+        fm = ttk.LabelFrame(top, text=' What to do '); fm.pack(fill='x', padx=12, pady=(10, 6))
+        extras_ = {}
+        def modo_(txt, val, sub=None):
+            ttk.Radiobutton(fm, text=txt, variable=modo, value=val).pack(anchor='w', padx=10, pady=(6, 0))
+            if sub:
+                w_ = ttk.Checkbutton(fm, text=sub[0], variable=sub[1]); w_.pack(anchor='w', padx=36); extras_[val] = w_
+        modo_('Full review - the model re-reads every translation and polishes it', 'full',
+              ('Redo: also review again lines already reviewed (e.g. after changing the model)', refazer_v))
+        modo_('Glossary fix - only corrects glossary terms; the rest of the sentence stays', 'fix',
+              ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
+        modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
+        modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
+        modo_('Marked lines only - lines you clicked "[mark ...]" on in the log: restored and redone WITH Think', 'marked')
+        ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
+                  foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
+        # ---- 2) opcoes gerais
+        fo = ttk.LabelFrame(top, text=' Options '); fo.pack(fill='x', padx=12, pady=6)
+        w_think = ttk.Checkbutton(fo, text="Use Think (each PC's Think level and model, next to its Context field) - slower, reasons about each line",
+                                  variable=usar_think); w_think.pack(anchor='w', padx=10, pady=(6, 0))
+        w_pular = ttk.Checkbutton(fo, text='Skip lines that already failed before (saves time; leave off to retry them)', variable=pular_f)
+        w_pular.pack(anchor='w', padx=10, pady=(2, 8))
+        def atualizar_(*_):
+            m_ = modo.get()
+            for val, w in extras_.items(): w.state(['!disabled'] if m_ == val else ['disabled'])
+            w_think.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
+            w_pular.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
+            if m_ == 'marked': usar_think.set(True)
+        modo.trace_add('write', atualizar_); atualizar_()
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():
             op = dict(modo=modo.get(), pular_falhas=bool(pular_f.get()), refazer_rev=bool(refazer_v.get()) and modo.get() == 'full',
@@ -3167,6 +3194,7 @@ def gui():
         import ponte_editor
         ponte_editor.abrir(root, sys.modules[__name__], log)
     bt_test.configure(command=testar)
+    globals()['CFG_TELA'] = cfg_tela
     bt_opt.configure(command=lambda: otimizar_urls([local_url()])); bt_del.configure(command=excluir)
 
     def ativar_jogo():

@@ -214,6 +214,11 @@ class Editor:
             if u in sug:
                 bs = ttk.Button(fr, text='DB', width=4, command=lambda r=rec, t=sug[u]: self.usar_sug(r, t)); bs.pack(side='left', anchor='n')
                 self.dica(bs, sug[u])
+            bt = ttk.Button(fr, text='Think', width=6, command=lambda r=rec: self.refazer_think(r)); bt.pack(side='left', anchor='n', padx=(0, 2))
+            self.dica(bt, 'Translate this line again with Think. The result goes into the box on the left;\nnothing is saved until you press Save page.')
+            bt2 = ttk.Button(fr, text='Redo', width=6, command=lambda r=rec: self.refazer_think(r, False)); bt2.pack(side='left', anchor='n', padx=(0, 2))
+            self.dica(bt2, 'Translate this line again WITHOUT Think (faster). The result goes into the box on the left;\nnothing is saved until you press Save page.')
+            rec['bt'] = bt; rec['bt2'] = bt2
             tp.bind('<<Modified>>', lambda ev, r=rec: self.mod(r)); 
             if ts is not None: ts.bind('<<Modified>>', lambda ev, r=rec: self.mod(r, True))
             tp.edit_modified(False)
@@ -236,6 +241,41 @@ class Editor:
         w = rec['ts'] if curta else rec['tp']
         if w.edit_modified():
             self.sujo = True; w.config(bg='#fff4cc'); w.edit_modified(False)
+
+    def refazer_think(self, rec, think=True):
+        """Joga so esta frase para o modelo (com ou sem Think) e poe o resultado na caixa; quem salva e o usuario.
+        Varias linhas podem ser refeitas ao mesmo tempo (cada botao so trava enquanto a sua propria frase roda)."""
+        if not getattr(self.ol, 'CFG_TELA', None):
+            messagebox.showinfo('Edit translations', 'The main window is not ready.', parent=self.top); return
+        try:
+            cfg = self.ol.CFG_TELA()
+        except Exception as e:
+            messagebox.showerror('Edit translations', 'Could not read the settings: %s' % e, parent=self.top); return
+        rot = 'Think' if think else 'Redo'
+        bts = [rec['bt'], rec['bt2']]
+        for b_ in bts: b_.config(state='disabled')
+        rec['bt' if think else 'bt2'].config(text='...')
+        self.l_st.config(text='U%07d: translating again (%s) ... the model may take a minute' % (rec['u'], 'with Think' if think else 'without Think'))
+        res = {}
+        def trab():
+            try: res['ok'] = self.ol.retraduzir_think(cfg, rec['en'], think=think)
+            except Exception as e: res['erro'] = str(e)
+        threading.Thread(target=trab, daemon=True).start()
+        def espera():
+            if not res:
+                try: self.top.after(400, espera)
+                except tk.TclError: pass
+                return
+            try:
+                rec['bt'].config(text='Think', state='normal'); rec['bt2'].config(text='Redo', state='normal')
+                if 'ok' in res:
+                    rec['tp'].delete('1.0', 'end'); rec['tp'].insert('1.0', res['ok'])
+                    self.l_st.config(text='U%07d: new translation (%s) is in the box. Press Save page to keep it.' % (rec['u'], rot))
+                else:
+                    self.l_st.config(text='U%07d: %s failed (%s).' % (rec['u'], rot, res['erro'][:120]))
+            except tk.TclError:
+                pass
+        espera()
 
     def usar_sug(self, rec, t):
         rec['tp'].delete('1.0', 'end'); rec['tp'].insert('1.0', t)
