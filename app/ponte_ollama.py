@@ -394,10 +394,21 @@ def brusca(antes, depois):
 RE_LIXO = re.compile(r'(?i)\b(?:do|de)get\w*\b')      # palavras inventadas pelo modelo no lugar de "do/de" (ex.: "dogeto", "degeta")
 
 
+RE_COD = re.compile(r'\b[A-Za-z]+(?:_[A-Za-z0-9]+)+\b')      # texto de codigo no lugar da traducao (ex.: get_item_name(...))
+
+
+def eh_lixo(orig, nova):
+    """Motivo (str) se a traducao tem palavra inventada ("doget") ou texto de codigo que nao estava no original; senao None."""
+    if RE_LIXO.search(nova) and not RE_LIXO.search(orig): return 'garbled word made up by the model (e.g. "doget")'
+    if len(RE_COD.findall(nova)) > len(RE_COD.findall(orig)): return 'code-like text (e.g. get_item_name(...)) instead of a translation'
+    return None
+
+
 def motivo_invalido(orig, nova):
     """None se a traducao serve; senao, o motivo da recusa."""
     if not nova.strip(): return 'empty translation'
-    if RE_LIXO.search(nova) and not RE_LIXO.search(orig): return 'garbled word made up by the model (e.g. "doget")'
+    m_ = eh_lixo(orig, nova)
+    if m_: return m_
     if '\t' in nova: return 'translation contains a TAB'
     if collections.Counter(core.RE_MARC.findall(orig)) != collections.Counter(core.RE_MARC.findall(nova)):
         return 'placeholders changed (<<1>>, tags etc.)'
@@ -423,8 +434,13 @@ def reenfileirar_lixo(cfg, log):
     feitos = carregar_feitos(); ruins = set()
     for n in sorted(os.listdir(pasta)):
         if not n.lower().endswith('.txt') or n.startswith('_') or categoria_de(n) not in cfg['cats']: continue
+        orig = None
         for l in ler_arquivo(os.path.join(pasta, n)):
-            if l[0] == 'U' and l[1] in feitos and RE_LIXO.search(l[2]): ruins.add(l[1])
+            if l[0] == 'U' and l[1] in feitos and (RE_LIXO.search(l[2]) or RE_COD.search(l[2])):
+                if orig is None:
+                    po_ = os.path.join(core.ORIG, n)
+                    orig = {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'} if os.path.isfile(po_) else {}
+                if eh_lixo(orig.get(l[1], ''), l[2]): ruins.add(l[1])
     if not ruins: return 0
     for arq in (FEITOS, REVISADOS):
         if not os.path.isfile(arq): continue
@@ -432,7 +448,7 @@ def reenfileirar_lixo(cfg, log):
         tmp = arq + '.tmp'
         with open(tmp, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(manter)))
         os.replace(tmp, arq)
-    log('Found %d translated line(s) with made-up words (e.g. "doget"): sent back to the queue to be translated again.' % len(ruins))
+    log('Found %d translated line(s) with made-up words or code-like text (e.g. "doget", "get_item_name(...)"): sent back to the queue to be translated again.' % len(ruins))
     return len(ruins)
 
 
