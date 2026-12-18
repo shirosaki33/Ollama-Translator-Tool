@@ -15,3 +15,6 @@
 # Termos de jogo
 Weekly = Semanal
 Daily = Diário (masculino) ou Diária (feminino): concorde com o gênero da palavra que acompanha, ex. Daily Area = Área Diária, Daily Objectives = Objetivos Diários, Daily Mission = Missão Diária
+
+# Classes (Sith Warrior: classe avancada Marauder; ex. Sith Marauder = Devastador Sith)
+Marauder = Devastador: quando for a classe Marauder (jogador, habilidades, mestres de classe, missoes de classe), use Devastador e nunca Saqueador; plural Devastadores. Saqueador so para saqueadores comuns (pessoas ou criaturas que saqueiam), sem relacao com a classe

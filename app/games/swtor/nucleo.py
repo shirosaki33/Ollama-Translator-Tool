@@ -206,12 +206,17 @@ def marcar_nomes(cat, metas, txts):
     Tabelas de registro (itens, habilidades ...): campo 0. Em 'geral' ha tambem tabelas de lista de textos da interface
     (cada entrada tem um indice proprio no campo): ali nome = rotulo curto (ate 3 palavras, sem pontuacao de frase)."""
     campos = [struct.unpack_from('<H', m, 0)[0] for m in metas]
-    lista = cat == 'geral' and len(campos) >= 5 and len(set(campos)) / len(campos) > 0.5
+    razao = len(set(campos)) / len(campos) if campos else 0
+    lista = cat == 'geral' and len(campos) >= 5 and razao > 0.5
+    # tabela "plana" com um id proprio por texto (ex.: itens do Cartel Market, titulos): nomes podem ser mais longos
+    plana = lista and razao > 0.9 and len(campos) >= 50
+    mx_c, mx_p = (70, 9) if plana else (30, 3)
     r = []
     for c, t in zip(campos, txts):
         if lista:
             s = t.decode('utf-8', 'replace').strip()
-            r.append(bool(s) and len(s) <= 30 and len(s.split()) <= 3 and not s.endswith(('.', '!', '?', ':', ';')))
+            r.append(bool(s) and len(s) <= mx_c and len(s.split()) <= mx_p and not s.endswith(('.', '!', '?', ':', ';'))
+                     and not (plana and ('. ' in s or '! ' in s or '? ' in s)))
         else:
             r.append(c == 0)
     return r
