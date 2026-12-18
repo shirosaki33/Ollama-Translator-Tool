@@ -12,6 +12,9 @@ JOGO = ponte_jogos.ativo()
 FEITOS = os.path.join(core.DADOS, 'ollama_feitos.txt')
 FALHAS = os.path.join(core.DADOS, 'ollama_falhas.txt')
 REVISADOS = os.path.join(core.DADOS, 'ollama_revisados.txt')
+GLOSS_FEITOS = os.path.join(core.DADOS, 'ollama_gloss_feitos.txt')    # Glossary fix: linhas ja feitas (para continuar depois de parar)
+REV_FALHAS = os.path.join(core.DADOS, 'ollama_revisao_falhas.txt')     # linhas que o modelo nao conseguiu revisar (sem resposta)
+UNID_REV = 240      # linhas por unidade de trabalho da revisao: varios PCs podem trabalhar no MESMO arquivo
 GLOSS_DIR = os.path.join(os.path.dirname(core.__file__), 'glossarios')   # um glossario por idioma de destino, junto do modulo do jogo
 IDIOMA_ATUAL = ['Brazilian Portuguese']                                       # idioma escolhido em 'Translate to' (a interface atualiza)
 LOGS = os.path.join(core.AQUI, 'logs_teste')
@@ -1169,17 +1172,38 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     preparar_pasta(pasta, log)
     cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
     gfix = bool(cfg.get('gloss_fix') or cfg.get('gloss_listar'))     # so as linhas que quebram o glossario
-    if not gfix:
+    pular_f = bool(cfg.get('pular_falhas'))
+    if not gfix and not pular_f:
         try:
             corrigir_falhas(cfg, log, parar, prog)
         except Parar:
             log('Stopped by user. Progress was saved; run again to continue.')
             return dict(mudou=0, feitas=0)
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
+    pular = set()
+    if pular_f:
+        pular = set(ler_falhas()) | (set() if gfix else carregar_set(REV_FALHAS))
+        log('Skipping lines that failed before (%d known): they are not retried.' % len(pular))
     nomes = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_')
              and categoria_de(n) in cfg['cats']]
     nomes.sort(key=lambda n: (ORDEM.index(categoria_de(n)) if categoria_de(n) in ORDEM else 99, n))
     viol = {}
+    gdone = set()
+    if gfix and not cfg.get('gloss_listar'):        # continua de onde parou, enquanto o glossario for o mesmo
+        import hashlib
+        gh = '#' + hashlib.md5(repr(cfg['glossario']).encode('utf-8')).hexdigest()
+        try:
+            with open(GLOSS_FEITOS, 'r', encoding='ascii', errors='ignore') as f:
+                ok_h = f.readline().strip() == gh
+        except OSError:
+            ok_h = False
+        if ok_h:
+            gdone = carregar_set(GLOSS_FEITOS)
+            if gdone: log('Continuing the Glossary fix: %d line(s) already done are skipped.' % len(gdone))
+        else:
+            os.makedirs(core.DADOS, exist_ok=True)
+            with open(GLOSS_FEITOS, 'w', encoding='ascii') as f: f.write(gh + '\n')
+        pular |= gdone
     if gfix:
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
         viol, lista_v = _checar_glossario(cfg, pasta, nomes, log)
@@ -1194,10 +1218,10 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         po = os.path.join(core.ORIG, n)
         orig = {l[1]: l[2] for l in ler_arquivo(po) if l[0] == 'U'} if os.path.isfile(po) else {}
         if gfix:
-            idx = [i for i, l in enumerate(linhas) if l[0] == 'U' and l[1] in viol.get(n, ())]
+            idx = [i for i, l in enumerate(linhas) if l[0] == 'U' and l[1] in viol.get(n, ()) and l[1] not in pular]
         else:
             idx = [i for i, l in enumerate(linhas) if l[0] == 'U' and l[1] in feitos and l[1] not in revs
-                   and l[2] != orig.get(l[1], l[2])]
+                   and l[1] not in pular and l[2] != orig.get(l[1], l[2])]
         return linhas, orig, idx
     plano = [(n,) + alvo(n) for n in nomes]
     plano = [p for p in plano if p[3]]
@@ -1211,17 +1235,19 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     bat = Batimento(prog)
     L = threading.RLock()
     pa = cfg.get('prog_arquivo') or (lambda fr, nome: None)
-    arquivos = collections.deque(range(len(plano)))
+    # unidades de trabalho = pedacos de arquivo: assim um PC ligado no meio da tarefa tambem pega trabalho,
+    # mesmo que so reste um arquivo grande
+    arquivos = collections.deque((k_, p_[3][j_:j_ + UNID_REV]) for k_, p_ in enumerate(plano) for j_ in range(0, len(p_[3]), UNID_REV))
 
-    def processar(k, u, cu, npar):
-        """Revisa um arquivo inteiro usando so o servidor u. -> 'ok' | 'parado' | 'caiu'"""
+    def processar(k, u, cu, npar, sub=None):
+        """Revisa uma unidade (pedaco do arquivo k) usando so o servidor u. -> 'ok' | 'parado' | 'caiu'"""
         n, linhas, orig, idx0 = plano[k]
         with L:
-            idx = [i for i in idx0 if gfix or linhas[i][1] not in revs]
+            idx = [i for i in (idx0 if sub is None else sub) if gfix or linhas[i][1] not in revs]
         if not idx: return 'ok'
         caminho = os.path.join(pasta, n)
         fidx = k + 1; fpend = len(idx); fdone = 0
-        novos = []; ult = [time.time()]
+        novos = []; sem_resp = []; ult = [time.time()]
         lotes, atual, ch = [], [], 0
         for i in idx:
             t = orig[linhas[i][1]]
@@ -1240,7 +1266,14 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                     with open(REVISADOS, 'a', encoding='ascii') as f:
                         f.write(''.join('%d\n' % x for x in novos))
                     revs.update(novos)
+                    if gfix:
+                        with open(GLOSS_FEITOS, 'a', encoding='ascii') as f:
+                            f.write(''.join('%d\n' % x for x in novos))
                     novos.clear()
+                if sem_resp:
+                    with open(REV_FALHAS, 'a', encoding='ascii') as f:
+                        f.write(''.join('%d\n' % x for x in sem_resp))
+                    sem_resp.clear()
                 ult[0] = time.time()
         fila = collections.deque(lotes); trava = threading.Lock(); resq = queue.Queue()
         cur = dict(cu, revisar=True)
@@ -1286,6 +1319,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                                         log('  e.g.: %s\n    was: %s\n    now: %s' % (t[:200], linhas[i][2][:200], novo[i][:200]))
                                     linhas[i] = ('U', uid, novo[i]); est['mudou'] += 1
                                 novos.append(uid)
+                        else:
+                            sem_resp.extend(uid for (_i, uid, _t) in lt)
                         fdone += len(lt); est['feitas'] += len(lt); est['lotes'] += 1
                         medidor.add(est['feitas']); vel = medidor.vel()
                         rest = (total - est['feitas']) / vel if vel > 0 else 0
@@ -1353,11 +1388,11 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                             continue
                         cu = dict(cfg, ctx=p['ctx'], lote_max=p['lote_max'], lote_chars=p['lote_max'] * CHARS_POR_LINHA, _pool=Pool([u]))
                         npar = p['paralelo']
-                    r = processar(k, u, cu, npar)
+                    r = processar(k[0], u, cu, npar, k[1])
                     if r == 'caiu':
                         with L:
                             arquivos.appendleft(k)
-                            log('Server %s went offline; the others continue. (file %s goes back to the queue)' % (u, plano[k][0]))
+                            log('Server %s went offline; the others continue. (file %s goes back to the queue)' % (u, plano[k[0]][0]))
                         return
                     if r == 'parado': return
                 finally:
@@ -1382,9 +1417,13 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         sys.stdout.write('\n'); sys.stdout.flush()
     if erros: raise erros[0]
     if parar.is_set():
-        log('Stopped by user. Progress was saved; run again to continue.')
+        log('Review paused. Progress was saved: %d of %d lines done, %d left. Click Review again to continue from here.'
+            % (est['feitas'], total, max(0, total - est['feitas'])))
     elif arquivos:
         raise core.PonteErro('All servers went offline. Progress was saved; run again when they are back.')
+    elif gfix:
+        try: os.remove(GLOSS_FEITOS)         # terminou: a proxima rodada comeca do zero
+        except OSError: pass
     log('Review: %d lines checked, %d changed, in %s.' % (est['feitas'], est['mudou'], _hms(time.time() - est['t0'])))
     if gfix:
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
@@ -2670,7 +2709,7 @@ def gui():
                         variable=usar_think).pack(anchor='w', padx=20)
         ttk.Label(top, text='Think is slower, but reasons about each line. Translation itself never uses it.',
                   justify='left').pack(anchor='w', padx=36, pady=(0, 6))
-        modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True)
+        modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False)
         ttk.Separator(top).pack(fill='x', padx=12, pady=6)
         ttk.Label(top, text='What to do:').pack(anchor='w', padx=20)
         ttk.Radiobutton(top, text='Full review: the model re-reads every translation and improves the whole sentence',
@@ -2683,9 +2722,15 @@ def gui():
                         variable=modo, value='list').pack(anchor='w', padx=28)
         ttk.Label(top, text='Glossary modes use the glossary of the current "Translate to" language. Lines already reviewed are included.\n'
                             'The list is saved in dados\\glossario_erros.txt.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
+        ttk.Separator(top).pack(fill='x', padx=12, pady=6)
+        ttk.Checkbutton(top, text='Skip lines that already failed before (do not retry them; saves time)',
+                        variable=pular_f).pack(anchor='w', padx=20)
+        ttk.Label(top, text='Skips the "fix failed lines" step and the lines the model could not review last time.\n'
+                            'Leave it off to retry them.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():
             cfg = cfg_tela()
+            cfg['pular_falhas'] = bool(pular_f.get())
             cfg['think_rev'] = bool(usar_think.get())
             cfg['gloss_fix'] = modo.get() == 'fix'; cfg['gloss_listar'] = modo.get() == 'list'; cfg['gloss_todas'] = modo.get() == 'fix' and bool(gl_todas.get())
             if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
@@ -2726,7 +2771,7 @@ def gui():
             log('%d log(s) deleted.' % excluir_logs())
 
     def parar_():
-        parar.set(); log('Stopping ... (finishes the current batch and saves)')
+        parar.set(); log('Pausing ... (finishes the current batch and saves; run the same task again to continue from here)')
 
     bt_atual.configure(command=lambda: threading.Thread(target=atualizar_modelos, args=(servidores(),), daemon=True).start())
     def editar_():
