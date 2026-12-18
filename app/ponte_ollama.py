@@ -15,6 +15,7 @@ REVISADOS = os.path.join(core.DADOS, 'ollama_revisados.txt')
 GLOSS_FEITOS = os.path.join(core.DADOS, 'ollama_gloss_feitos.txt')    # Glossary fix: linhas ja feitas (para continuar depois de parar)
 REV_REFAZER = os.path.join(core.DADOS, 'ollama_refazer_feitos.txt')    # 'Redo review': linhas ja refeitas (para continuar depois de parar)
 PAUSA = os.path.join(core.DADOS, 'revisao_pausa.json')    # Review em pausa (ou interrompido sem querer): as opcoes para retomar do mesmo ponto
+MARCAS = os.path.join(core.DADOS, 'revisao_marcadas.txt')   # linhas que o usuario marcou no log (link) para voltar ao texto anterior e serem revisadas de novo
 REV_FALHAS = os.path.join(core.DADOS, 'ollama_revisao_falhas.txt')     # linhas que o modelo nao conseguiu revisar (sem resposta)
 UNID_REV = 240      # linhas por unidade de trabalho da revisao: varios PCs podem trabalhar no MESMO arquivo
 GLOSS_DIR = os.path.join(os.path.dirname(core.__file__), 'glossarios')   # um glossario por idioma de destino, junto do modulo do jogo
@@ -433,6 +434,50 @@ def valido(orig, nova):
 MOTIVOS = {}   # uid -> motivo da ultima recusa
 
 
+SENT = ('\x01', '\x02', '\x03')
+
+
+MARCAS_ATIVAS = os.path.join(core.DADOS, 'revisao_marcadas_ativas.txt')   # uids do Review 'so as marcadas' em andamento (para retomar)
+
+
+def exemplo_marcavel(log, texto, arq, uid, antes):
+    """Escreve um exemplo no log; na janela, ele ganha o link [mark: restore + review again] (a marca e guardada em MARCAS)."""
+    if getattr(log, 'gui', False):
+        antes = (antes or '').replace('\x01', ' ').replace('\x02', ' ').replace('\x03', ' ').replace('\t', ' ')
+        texto += SENT[0] + SENT[1].join((arq, str(uid), antes)) + SENT[2]
+    log(texto)
+
+
+def aplicar_marcas(cfg, log=print):
+    """Linhas marcadas pelo usuario: volta ao texto de antes e tira de 'revisadas' para o proximo Review pegar de novo."""
+    if not os.path.isfile(MARCAS): return 0
+    por = {}
+    try:
+        with open(MARCAS, 'r', encoding='utf-8') as f:
+            for l in f.read().split('\n'):
+                p_ = l.split('\t', 2)
+                if len(p_) == 3 and p_[1].isdigit(): por.setdefault(p_[0], {})[int(p_[1])] = p_[2]
+    except OSError:
+        return 0
+    tot = 0; uids = set()
+    for n, d in por.items():
+        cam = os.path.join(cfg['pasta'], n)
+        if not os.path.isfile(cam): continue
+        linhas = ler_arquivo(cam); mud = False
+        for i, l in enumerate(linhas):
+            if l[0] == 'U' and l[1] in d:
+                linhas[i] = ('U', l[1], d[l[1]]); uids.add(l[1]); tot += 1; mud = True
+        if mud: gravar_arquivo(cam, linhas)
+    if uids:
+        feitos_ = [x for x in carregar_set(REVISADOS) if x not in uids]
+        with open(REVISADOS, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(feitos_)))
+    try: os.remove(MARCAS)
+    except OSError: pass
+    with open(MARCAS_ATIVAS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(uids)))
+    log('Marked lines: %d line(s) restored to the previous text; they are reviewed again now (with Think).' % tot)
+    return tot
+
+
 def pausa_ler():
     try:
         with open(PAUSA, 'r', encoding='utf-8') as f: d = json.load(f)
@@ -807,7 +852,7 @@ def _rev_core(cfg, itens, ok, parar):
             if cfg.get('gloss_fix'):    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
-            elif ok[it[0]] != it[2]:    # revisao normal: e polimento, nao reescrita. Mudou demais uma frase que ja estava traduzida -> descarta
+            elif ok[it[0]] != it[2] and not cfg.get('marcadas'):    # revisao normal: e polimento, nao reescrita. Mudou demais uma frase que ja estava traduzida -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.75: continue
             novo[it[0]] = res[n]
@@ -1422,7 +1467,16 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
     gfix = bool(cfg.get('gloss_fix') or cfg.get('gloss_listar'))     # so as linhas que quebram o glossario
     pular_f = bool(cfg.get('pular_falhas'))
-    if not gfix and not pular_f:
+    marc = bool(cfg.get('marcadas'))
+    if marc:        # Review so das linhas marcadas no log: volta ao texto anterior e revisa de novo (com Think)
+        if not cfg.get('retomar'):
+            try: os.remove(MARCAS_ATIVAS)
+            except OSError: pass
+            aplicar_marcas(cfg, log)
+        marc_uids = carregar_set(MARCAS_ATIVAS)
+        if not marc_uids:
+            log('No marked lines. In the log, click "[mark: review again with Think]" under an example you do not like.'); return dict(mudou=0, feitas=0)
+    if not gfix and not pular_f and not marc:
         try:
             corrigir_falhas(cfg, log, parar, prog)
         except Parar:
@@ -1430,7 +1484,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             return dict(mudou=0, feitas=0)
     if cfg.get('auto_gloss') and not gfix: cfg['auto'] = construir_glossario_auto(cfg, log)
     if gfix: cfg['vocab'] = vocab_traduzido(cfg)
-    n_lixo = 0 if gfix else reenfileirar_lixo(cfg, log)
+    n_lixo = 0 if (gfix or marc) else reenfileirar_lixo(cfg, log)
     if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
     refazer = bool(cfg.get('refazer_rev')) and not gfix
@@ -1482,6 +1536,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         orig = {l[1]: l[2] for l in ler_arquivo(po) if l[0] == 'U'} if os.path.isfile(po) else {}
         if gfix:
             idx = [i for i, l in enumerate(linhas) if l[0] == 'U' and l[1] in viol.get(n, ()) and l[1] not in pular]
+        elif marc:
+            idx = [i for i, l in enumerate(linhas) if l[0] == 'U' and l[1] in marc_uids and l[1] not in revs and l[2] != orig.get(l[1], l[2])]
         else:
             idx = [i for i, l in enumerate(linhas) if l[0] == 'U' and l[1] in feitos and l[1] not in revs
                    and l[1] not in pular and l[2] != orig.get(l[1], l[2])]
@@ -1582,7 +1638,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                             for (i, uid, t) in lt:
                                 if novo[i] != linhas[i][2]:
                                     if est['mudou'] % 25 == 0:
-                                        log('  e.g.: %s\n    was: %s\n    now: %s' % (t[:200], linhas[i][2][:200], novo[i][:200]))
+                                        exemplo_marcavel(log, '  e.g.: %s\n    was: %s\n    now: %s' % (t[:200], linhas[i][2][:200], novo[i][:200]), n, uid, linhas[i][2])
                                     linhas[i] = ('U', uid, novo[i]); est['mudou'] += 1
                                 novos.append(uid)
                         else:
@@ -2777,6 +2833,7 @@ def gui():
     q = queue.Queue(); parar = threading.Event()
 
     def log(m): q.put(('log', m))
+    log.gui = True
 
     def servidores():
         lista = calc_ativos()
@@ -2978,7 +3035,8 @@ def gui():
         m = op.get('modo', 'full')
         cfg.update(pular_falhas=bool(op.get('pular_falhas')), refazer_rev=bool(op.get('refazer_rev')) and m == 'full',
                    consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list',
-                   gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar)
+                   gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
+        if m == 'marked': cfg['think_rev'] = True
         if op.get('cats'): cfg['cats'] = list(op['cats'])
         if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
             messagebox.showinfo('Review', 'Think is checked, but no PC has Think turned on (checkbox next to Context).', parent=pai or root); return False
@@ -2986,7 +3044,7 @@ def gui():
             messagebox.showinfo('Review', 'Select at least one part to translate.', parent=pai or root); return False
         guardar()
         cfg['pausar'] = lambda: pausando['v']
-        guardavel = m in ('full', 'fix')          # consistencia e lista rapida nao precisam de pausa
+        guardavel = m in ('full', 'fix', 'marked')          # consistencia e lista rapida nao precisam de pausa
         if not retomar: pausa_limpar()
         if guardavel: pausa_gravar(dict(op, cats=list(cfg['cats']), modo=m), 'running')
         pausando['v'] = False; estado['tarefa'] = 'review' if guardavel else None
@@ -2996,7 +3054,11 @@ def gui():
                 revisar_arquivos(cfg, log, prog, parar); terminou = True
             finally:
                 # terminou por inteiro, ou foi um Stop de verdade: apaga a pausa. Pausa, janela fechada ou erro: fica para retomar.
-                if terminou and (not parar.is_set() or not pausando['v']): pausa_limpar()
+                if terminou and (not parar.is_set() or not pausando['v']):
+                    pausa_limpar()
+                    if m == 'marked' and not parar.is_set():
+                        try: os.remove(MARCAS_ATIVAS)
+                        except OSError: pass
         executar(tarefa)
         atualizar_pausa()
         return True
@@ -3053,6 +3115,8 @@ def gui():
                         variable=modo, value='list').pack(anchor='w', padx=28)
         ttk.Radiobutton(top, text='Consistency: identical original texts get the same translation (no model, fast; short texts only)',
                         variable=modo, value='consist').pack(anchor='w', padx=28)
+        ttk.Radiobutton(top, text='Marked lines only: lines you clicked "[mark ...]" on in the log are restored and reviewed again WITH Think',
+                        variable=modo, value='marked').pack(anchor='w', padx=28)
         ttk.Label(top, text='Glossary modes use the glossary of the current "Translate to" language. Lines already reviewed are included.\n'
                             'The list is saved in dados\\glossario_erros.txt.', justify='left').pack(anchor='w', padx=36, pady=(0, 6))
         ttk.Separator(top).pack(fill='x', padx=12, pady=6)
@@ -3170,8 +3234,32 @@ def gui():
     for d in salvos: novo_pc(d)
     marcar_local()
 
+    marcas_n = [0]
     def escrever(m):
-        txt.configure(state='normal'); txt.insert('end', m + '\n'); txt.see('end'); txt.configure(state='disabled')
+        txt.configure(state='normal')
+        dado = None
+        if SENT[0] in m and SENT[2] in m:
+            m, resto = m.split(SENT[0], 1); dado = resto.split(SENT[2], 1)[0].split(SENT[1])
+        txt.insert('end', m)
+        if dado and len(dado) == 3:
+            marcas_n[0] += 1; tg = 'marca%d' % marcas_n[0]
+            txt.insert('end', '\n    [mark: review again with Think]', (tg,))
+            txt.tag_configure(tg, foreground='#0645ad', underline=True)
+            txt.tag_bind(tg, '<Enter>', lambda e: txt.configure(cursor='hand2'))
+            txt.tag_bind(tg, '<Leave>', lambda e: txt.configure(cursor=''))
+            def marcar(e, tg=tg, dado=dado):
+                try:
+                    os.makedirs(core.DADOS, exist_ok=True)
+                    with open(MARCAS, 'a', encoding='utf-8', newline='\n') as f: f.write('\t'.join(dado) + '\n')
+                except OSError:
+                    return
+                txt.configure(state='normal')
+                a_, b_ = txt.tag_ranges(tg)[:2]
+                txt.delete(a_, b_); txt.insert(a_, '\n    [marked - choose Review > "Marked lines only"]', ('marcado',))
+                txt.tag_configure('marcado', foreground='#2e7d32')
+                txt.configure(state='disabled')
+            txt.tag_bind(tg, '<Button-1>', marcar)
+        txt.insert('end', '\n'); txt.see('end'); txt.configure(state='disabled')
 
     def poll():
         try:
