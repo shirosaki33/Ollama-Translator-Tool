@@ -89,7 +89,6 @@ class Editor:
         ttk.Button(f3, text='Next >', command=lambda: self.ir(1)).pack(side='left')
         ttk.Button(f3, text='Save page (Ctrl+S)', command=self.salvar).pack(side='left', padx=14)
         ttk.Button(f3, text='Edit glossary...', command=self.editar_glossario).pack(side='left', padx=4)
-        ttk.Button(f3, text='Auto glossary...', command=self.editar_auto).pack(side='left', padx=4)
         ttk.Button(f3, text='Clear marked', command=self.limpar_marcadas).pack(side='left', padx=4)
         if self.db:
             ttk.Checkbutton(f3, text='Show database suggestion', variable=self.v_db, command=self.recarregar).pack(side='left', padx=4)

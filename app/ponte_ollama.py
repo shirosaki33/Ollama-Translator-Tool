@@ -710,10 +710,14 @@ def auto_salvar(texto):
     return len(novo)
 
 
+AUTO_ATIVO = False      # glossario automatico desligado por enquanto (20k+ termos pesavam demais); pare True para religar o codigo
+
+
 def construir_glossario_auto(cfg, log=print):
     """Aprende, com o que ja foi traduzido, os termos curtos que sempre ficaram iguais (>= 3 vezes, >= 70% com a mesma traducao).
     So usa termos que vale a pena lembrar dentro de frases: expressoes com varias palavras Capitalizadas, ou nome proprio
     de uma palavra so com 6+ letras. -> dict(multi={primeira_palavra: [(termo, trad)]}, uma={palavra: trad}, n=int)"""
+    if not AUTO_ATIVO: return dict(multi={}, uma={}, n=0)
     feitos = carregar_feitos(); cont = {}; corpo = []
     for n, linhas, orig in _pares_traduzidos(cfg):
         for l in linhas:
@@ -3024,7 +3028,7 @@ def gui():
                       encaixe=tk.BooleanVar(value=bool(salvo.get('rev_encaixe', True))),
                       curtas=tk.BooleanVar(value=bool(salvo.get('rev_curtas', True))))
     usar_think = tk.BooleanVar(value=bool(salvo.get('usar_think', False)))
-    auto_gloss = tk.BooleanVar(value=bool(salvo.get('auto_gloss', True)))
+    auto_gloss = tk.BooleanVar(value=False)       # glossario automatico desligado por enquanto (AUTO_ATIVO)
     consist_auto = tk.BooleanVar(value=bool(salvo.get('consist_auto', False)))
     destino = tk.StringVar(value=rotulo_idioma(salvo.get('destino', 'Português do Brasil')))
     def _sync_idioma(*_a):
@@ -3534,13 +3538,13 @@ def gui():
                 w_ = ttk.Checkbutton(fm, text=sub[0], variable=sub[1]); w_.pack(anchor='w', padx=36); extras_[val] = w_
         modo_('Full review - the model re-reads every translation and polishes it', 'full',
               ('Redo: also review again lines already reviewed (e.g. after changing the model)', refazer_v))
-        modo_('Glossary fix - only corrects glossary + auto glossary terms; the rest of the sentence stays', 'fix',
-              ('Also check EVERY line that uses a glossary or auto glossary term (slower; off = only lines the check flags)', gl_todas))
-        modo_('Glossary check - only lists the lines that break the glossary or auto glossary (changes nothing)', 'list')
+        modo_('Glossary fix - only corrects glossary terms; the rest of the sentence stays', 'fix',
+              ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
+        modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
         modo_('Marked lines only - lines you marked (log link or Editor): restored and redone WITH Think', 'marked')
         modo_('Reader (test) - only reads the translations and marks odd lines (tags, wrong meaning...); changes nothing', 'reader')
-        ttk.Label(fm, text='Glossary modes use the glossary AND the auto glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt; auto terms are tagged [auto]).',
+        ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
                   foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
         # ---- 2) opcoes gerais
         fo = ttk.LabelFrame(top, text=' Options '); fo.pack(fill='x', padx=12, pady=6)
@@ -3612,7 +3616,6 @@ def gui():
         def extras(pai):
             fe = ttk.Frame(pai); fe.pack(fill='x', **pad)
             ttk.Label(fe, text='Consistency:').pack(side='left')
-            ttk.Checkbutton(fe, text='Auto glossary', variable=auto_gloss).pack(side='left', padx=8)
             ttk.Checkbutton(fe, text='Consistency pass', variable=consist_auto).pack(side='left', padx=8)
             ttk.Label(fe, text='(while ticked, used in every translation and review: reuses the translations already chosen for the same terms, '
                                'and at the end makes identical short texts match)').pack(side='left', padx=6)
