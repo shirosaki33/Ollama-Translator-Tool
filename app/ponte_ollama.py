@@ -541,6 +541,10 @@ def _pares_traduzidos(cfg, so_cats=False):
         yield n, ler_arquivo(os.path.join(pasta, n)), {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'}
 
 
+AUTO_REFRESH = 300            # segundos entre reconstrucoes do glossario automatico durante o trabalho
+_auto_lock = threading.Lock()
+
+
 def construir_glossario_auto(cfg, log=print):
     """Aprende, com o que ja foi traduzido, os termos curtos que sempre ficaram iguais (>= 3 vezes, >= 70% com a mesma traducao).
     So usa termos que vale a pena lembrar dentro de frases: expressoes com varias palavras Capitalizadas, ou nome proprio
@@ -573,6 +577,7 @@ def construir_glossario_auto(cfg, log=print):
             for o, t, k in sorted(achados): f.write('%s = %s\t# %d times\n' % (o, t, k))
     except OSError:
         pass
+    cfg['auto_t'] = time.time()
     log('Auto glossary: %d term(s) learned from the translations already done (list in dados\\%s).' % (len(achados), os.path.basename(AUTO_GLOSS)))
     return dict(multi=multi, uma=uma, n=len(achados))
 
@@ -580,6 +585,14 @@ def construir_glossario_auto(cfg, log=print):
 def termos_auto(cfg, trecho, excluir=()):
     """Termos do glossario automatico que aparecem em trecho (maximo 25). Termos de uma palavra so contam no meio da frase."""
     au = cfg.get('auto')
+    if au is not None and cfg.get('auto_gloss') and time.time() - cfg.get('auto_t', 0) > AUTO_REFRESH and _auto_lock.acquire(False):
+        try:        # o glossario aprende enquanto traduz: reconstroi de tempos em tempos com o que ja foi feito (uma thread por vez)
+            novo = construir_glossario_auto(cfg, lambda *x: None)
+            cfg['auto'] = au = novo
+        except Exception:
+            pass
+        finally:
+            _auto_lock.release()
     if not au or not au.get('n'): return []
     exc = set(excluir); achou = []
     pal = set(RE_PAL.findall(trecho))
