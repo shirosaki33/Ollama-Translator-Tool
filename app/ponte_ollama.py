@@ -432,21 +432,63 @@ def valido(orig, nova):
 MOTIVOS = {}   # uid -> motivo da ultima recusa
 
 
+RE_PT = re.compile(r"[^\W\d_]{3,}", re.U)        # palavras (com acento) de 3+ letras
+
+
+def vocab_traduzido(cfg):
+    """Conta as palavras de tudo que ja foi traduzido (minusculas): serve para achar erros de digitacao do modelo."""
+    feitos = carregar_feitos(); v = collections.Counter(); pasta = cfg['pasta']
+    if not os.path.isdir(pasta): return v
+    for n in os.listdir(pasta):
+        if not n.lower().endswith('.txt') or n.startswith('_'): continue
+        for l in ler_arquivo(os.path.join(pasta, n)):
+            if l[0] == 'U' and l[1] in feitos: v.update(w.lower() for w in RE_PT.findall(l[2]))
+    return v
+
+
+def _delecoes(vocab, minimo=60):
+    """{palavra_com_uma_letra_a_menos: palavra_frequente} das palavras muito usadas."""
+    d = {}
+    for w, k in vocab.items():
+        if k >= minimo and len(w) >= 4:
+            for i in range(len(w)): d.setdefault(w[:i] + w[i + 1:], w)
+    return d
+
+
+def erro_digitacao(antes, depois, vocab):
+    """True se a revisao trocou uma palavra frequente por uma parecida que nunca aparece (ex.: Isso -> Iso)."""
+    import difflib
+    a = set(w.lower() for w in RE_PT.findall(antes)); b = [w.lower() for w in RE_PT.findall(depois)]
+    novos = [w for w in b if w not in a and vocab.get(w, 0) <= 1]
+    if not novos: return False
+    perdidos = [w for w in a if w not in b and vocab.get(w, 0) >= 5]
+    return any(difflib.SequenceMatcher(None, w, r).ratio() >= 0.75 for w in novos for r in perdidos)
+
+
 def reenfileirar_lixo(cfg, log):
     """Acha traducoes ja gravadas com palavras inventadas (RE_LIXO) nas categorias escolhidas e as devolve para a fila
     (tira de ollama_feitos / ollama_revisados): a traducao as refaz. -> quantidade."""
     pasta = cfg['pasta']
     if not os.path.isdir(pasta): return 0
-    feitos = carregar_feitos(); ruins = set()
+    feitos = carregar_feitos(); ruins = set(); erros_dig = 0
+    vocab = cfg.get('vocab') or vocab_traduzido(cfg); cfg['vocab'] = vocab
+    dele = _delecoes(vocab)
     for n in sorted(os.listdir(pasta)):
         if not n.lower().endswith('.txt') or n.startswith('_') or categoria_de(n) not in cfg['cats']: continue
         orig = None
         for l in ler_arquivo(os.path.join(pasta, n)):
-            if l[0] == 'U' and l[1] in feitos and (RE_LIXO.search(l[2]) or RE_COD.search(l[2]) or l[2].startswith('TAB')):
+            if l[0] != 'U' or l[1] not in feitos: continue
+            sus = RE_LIXO.search(l[2]) or RE_COD.search(l[2]) or l[2].startswith('TAB')
+            dig = [w for w in set(x.lower() for x in RE_PT.findall(l[2])) if vocab.get(w, 0) <= 2 and w in dele]
+            if sus or dig:
                 if orig is None:
                     po_ = os.path.join(core.ORIG, n)
                     orig = {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'} if os.path.isfile(po_) else {}
-                if eh_lixo(orig.get(l[1], ''), l[2]): ruins.add(l[1])
+                o_ = orig.get(l[1], '')
+                if sus and eh_lixo(o_, l[2]): ruins.add(l[1])
+                elif dig:
+                    po_w = set(x.lower() for x in RE_PT.findall(o_))
+                    if any(w not in po_w for w in dig): ruins.add(l[1]); erros_dig += 1
     if not ruins: return 0
     for arq in (FEITOS, REVISADOS):
         if not os.path.isfile(arq): continue
@@ -454,7 +496,7 @@ def reenfileirar_lixo(cfg, log):
         tmp = arq + '.tmp'
         with open(tmp, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(manter)))
         os.replace(tmp, arq)
-    log('Found %d translated line(s) with made-up words, code-like text or a copied "TAB" (e.g. "doget", "get_item_name(...)"): sent back to the queue to be translated again.' % len(ruins))
+    log('Found %d translated line(s) with made-up words, code-like text, a copied "TAB" or a typo such as "Iso" (e.g. "doget", "get_item_name(...)"): sent back to the queue to be translated again.' % len(ruins))
     return len(ruins)
 
 
@@ -724,6 +766,7 @@ def _rev_core(cfg, itens, ok, parar):
     novo = dict(ok)
     for n, it in sel:
         if n in res and valido(it[2], res[n]):
+            if cfg.get('vocab') and erro_digitacao(ok[it[0]], res[n], cfg['vocab']): continue      # a revisao criou um erro de digitacao
             if cfg.get('gloss_fix'):    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
@@ -1346,6 +1389,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             log('Stopped by user. Progress was saved; run again to continue.')
             return dict(mudou=0, feitas=0)
     if cfg.get('auto_gloss') and not gfix: cfg['auto'] = construir_glossario_auto(cfg, log)
+    if gfix: cfg['vocab'] = vocab_traduzido(cfg)
     n_lixo = 0 if gfix else reenfileirar_lixo(cfg, log)
     if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
