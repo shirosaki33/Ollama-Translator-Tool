@@ -1751,7 +1751,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             aplicar_marcas(cfg, log)
         marc_uids = carregar_set(MARCAS_ATIVAS)
         if not marc_uids:
-            log('No marked lines. In the log, click "[mark: review again with Think]" under an example you do not like.'); return dict(mudou=0, feitas=0)
+            log('No marked lines. In the log, click "[mark to manual review]" under an example you do not like.'); return dict(mudou=0, feitas=0)
     if not gfix and not pular_f and not marc:
         try:
             corrigir_falhas(cfg, log, parar, prog)
@@ -3417,7 +3417,7 @@ def gui():
               ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
         modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
-        modo_('Marked lines only - lines you clicked "[mark ...]" on in the log: restored and redone WITH Think', 'marked')
+        modo_('Marked lines only - lines you marked (log link or Editor): restored and redone WITH Think', 'marked')
         modo_('Reader (test) - only reads the translations and marks odd lines (tags, wrong meaning...); changes nothing', 'reader')
         ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
                   foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
@@ -3555,7 +3555,7 @@ def gui():
         txt.insert('end', m)
         if dado and len(dado) == 3:
             marcas_n[0] += 1; tg = 'marca%d' % marcas_n[0]
-            txt.insert('end', '\n    [mark: review again with Think]', (tg,))
+            txt.insert('end', '\n    [mark to manual review]', (tg,))
             txt.tag_configure(tg, foreground='#0645ad', underline=True)
             txt.tag_bind(tg, '<Enter>', lambda e: txt.configure(cursor='hand2'))
             txt.tag_bind(tg, '<Leave>', lambda e: txt.configure(cursor=''))
@@ -3567,7 +3567,7 @@ def gui():
                     return
                 txt.configure(state='normal')
                 a_, b_ = txt.tag_ranges(tg)[:2]
-                txt.delete(a_, b_); txt.insert(a_, '\n    [marked - choose Review > "Marked lines only"]', ('marcado',))
+                txt.delete(a_, b_); txt.insert(a_, '\n    [marked - see Edit translations > Show > "Marked for review"]', ('marcado',))
                 txt.tag_configure('marcado', foreground='#2e7d32')
                 txt.configure(state='disabled')
             txt.tag_bind(tg, '<Button-1>', marcar)
