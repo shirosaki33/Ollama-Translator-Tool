@@ -90,6 +90,7 @@ class Editor:
         ttk.Button(f3, text='Save page (Ctrl+S)', command=self.salvar).pack(side='left', padx=14)
         ttk.Button(f3, text='Edit glossary...', command=self.editar_glossario).pack(side='left', padx=4)
         ttk.Button(f3, text='Auto glossary...', command=self.editar_auto).pack(side='left', padx=4)
+        ttk.Button(f3, text='Clear marked', command=self.limpar_marcadas).pack(side='left', padx=4)
         if self.db:
             ttk.Checkbutton(f3, text='Show database suggestion', variable=self.v_db, command=self.recarregar).pack(side='left', padx=4)
             ttk.Button(f3, text='Fill untranslated from database...', command=self.preencher_banco).pack(side='left', padx=4)
@@ -336,6 +337,17 @@ class Editor:
         m = self.ol.ler_marcas(); m.pop((rec['n'], rec['u']), None)
         self.ol.gravar_marcas(m); self.marcas = m
         self.l_st.config(text='U%07d unmarked.' % rec['u'])
+
+    def limpar_marcadas(self):
+        """Tira TODAS as marcas (a lista de 'Marked for review'); o texto das linhas nao muda."""
+        m = self.ol.ler_marcas()
+        if not m:
+            self.l_st.config(text='No marked lines.'); return
+        if not messagebox.askyesno('Clear marked', 'Remove the mark from all %d marked line(s)?\nThe translations stay as they are.' % len(m), parent=self.top):
+            return
+        self.ol.gravar_marcas({}); self.marcas = {}
+        self.l_st.config(text='%d mark(s) removed.' % len(m))
+        self.recarregar(manter=True)
 
     def usar_sug(self, rec, t):
         rec['tp'].delete('1.0', 'end'); rec['tp'].insert('1.0', t)
