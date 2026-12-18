@@ -708,7 +708,7 @@ def rodar(cfg, log=print, prog=lambda f, m: None, parar=None):
         with L:
             pa(0.0, n)
             bat.marcar((n, fidx, len(plano), 0, fpend, est['feitas'] + est['falhas'], total, medidor.vel(), 0, est['falhas']),
-                       min(1.0, (est['feitas'] + est['falhas']) / total), '%s | %d/%d lines' % (n, est['feitas'], total))
+                       min(1.0, (est['feitas'] + est['falhas']) / total), '%s (file %d/%d) | %s of %s lines' % (n, fidx, len(plano), format(est['feitas'] + est['falhas'], ','), format(total, ',')))
         def checkpoint():
             with L:
                 gravar_arquivo(caminho, linhas)
@@ -773,8 +773,8 @@ def rodar(cfg, log=print, prog=lambda f, m: None, parar=None):
                         medidor.add(est['feitas'] + est['falhas']); vel = medidor.vel()
                         rest = (total - est['feitas'] - est['falhas']) / vel if vel > 0 else 0
                         console(n, fidx, len(plano), fdone, fpend, est['feitas'] + est['falhas'], total, vel, rest, est['falhas'], srv=u)
-                        msg = ('%s | %d/%d lines | %.1f lines/s | failures %d | %s elapsed | ~%s left' %
-                               (n, est['feitas'], total, vel, est['falhas'], _hms(time.time() - est['t0']), _hms(rest)))
+                        msg = ('%s (file %d/%d) | %s of %s lines | %.1f lines/s | failures %d | %s elapsed | ~%s left' %
+                               (n, fidx, len(plano), format(est['feitas'], ','), format(total, ','), vel, est['falhas'], _hms(time.time() - est['t0']), _hms(rest)))
                         if cfg.get('conciso'):
                             msg += ' | shortened %d (kept %d, improved %d)' % (CONC['curtas'], CONC['mantidas'], CONC['melhoradas'])
                         frac = min(1.0, (est['feitas'] + est['falhas']) / total)
@@ -1230,7 +1230,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     total = sum(len(p[3]) for p in plano)
     if not total:
         log('Nothing to review (only translated, not yet reviewed lines are included).'); return dict(mudou=0, feitas=0)
-    log('Review: %d lines in %d file(s). Model: %s' % (total, len(plano), cfg['modelo']))
+    log('Review: %s lines to review in %d file(s). Model: %s' % (format(total, ','), len(plano), cfg['modelo']))
     est = dict(feitas=0, mudou=0, t0=time.time(), lotes=0)
     _T0[0] = est['t0']
     medidor = Velocidade(); medidor.add(0)
@@ -1260,7 +1260,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         with L:
             pa(0.0, n)
             bat.marcar((n, fidx, len(plano), 0, fpend, est['feitas'], total, medidor.vel(), 0, est['mudou']),
-                       min(1.0, est['feitas'] / total), '%s | reviewed %d/%d' % (n, est['feitas'], total))
+                       min(1.0, est['feitas'] / total), '%s (file %d/%d) | %s of %s lines reviewed' % (n, fidx, len(plano), format(est['feitas'], ','), format(total, ',')))
         def checkpoint():
             with L:
                 gravar_arquivo(caminho, linhas)
@@ -1327,8 +1327,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
                         medidor.add(est['feitas']); vel = medidor.vel()
                         rest = (total - est['feitas']) / vel if vel > 0 else 0
                         console(n, fidx, len(plano), fdone, fpend, est['feitas'], total, vel, rest, est['mudou'], srv=u)
-                        msg = ('%s | reviewed %d/%d | %.1f lines/s | changed %d | %s elapsed | ~%s left' %
-                               (n, est['feitas'], total, vel, est['mudou'], _hms(time.time() - est['t0']), _hms(rest)))
+                        msg = ('%s (file %d/%d) | %s of %s lines reviewed | %.1f lines/s | changed %d | %s elapsed | ~%s left' %
+                               (n, fidx, len(plano), format(est['feitas'], ','), format(total, ','), vel, est['mudou'], _hms(time.time() - est['t0']), _hms(rest)))
                         frac = min(1.0, est['feitas'] / total)
                         bat.marcar((n, fidx, len(plano), fdone, fpend, est['feitas'], total, vel, rest, est['mudou']), frac, msg)
                         prog(frac, msg); pa(fdone / max(1, fpend), n)
