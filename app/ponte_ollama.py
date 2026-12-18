@@ -359,8 +359,9 @@ def montar_system(cfg, trecho):
         s += "GLOSSARY (use these translations):\n" + "\n".join("%s = %s" % x for x in gl) + "\n"
     au = termos_auto(cfg, trecho, {a.lower() for a, _ in gl})
     if au:
-        s += "CONSISTENCY (these terms were already translated this way elsewhere in the game; reuse them, never leave them in the original language):\n" + "\n".join("%s = %s" % x for x in au) + "\n"
-    return s
+        s += ("CONSISTENCY (these terms were already handled this way elsewhere in the game; do the same here. A term marked 'keep as is' stays in the original language):\n"
+              + "\n".join(_fmt_auto(x) for x in au) + "\n")
+    return s + REGRA_NOMES
 
 
 def limpar_resposta(r):
@@ -599,9 +600,10 @@ def construir_glossario_auto(cfg, log=print):
         for l in linhas:
             if l[0] != 'U' or l[1] not in feitos: continue
             o = orig.get(l[1])
-            if not o or l[2] == o or '\\n' in o or '<' in o or len(o) > 40 or len(o) < 4: continue
+            if not o or '\\n' in o or '<' in o or len(o) > 40 or len(o) < 4: continue
             pal = o.split()
             if len(pal) > 4 or not any(c.isalpha() for c in o): continue
+            if l[2] == o and (len(pal) < 2 or not all(w[:1].isupper() for w in pal if len(w) > 3)): continue    # mantido em ingles so conta para NOMES (varias palavras Capitalizadas)
             cont.setdefault(o, collections.Counter())[l[2]] += 1
     multi, uma, achados = {}, {}, []
     for o, c in cont.items():
@@ -613,7 +615,7 @@ def construir_glossario_auto(cfg, log=print):
             m = RE_PAL.match(pal[0])
             if not m: continue
             multi.setdefault(m.group(0), []).append((o, t)); achados.append((o, t, k))
-        elif len(o) >= 6 and o[:1].isupper() and o[1:].islower():
+        elif len(o) >= 6 and o[:1].isupper() and o[1:].islower() and t != o:
             uma[o] = t; achados.append((o, t, k))
     try:
         os.makedirs(core.DADOS, exist_ok=True)
@@ -625,6 +627,24 @@ def construir_glossario_auto(cfg, log=print):
     cfg['auto_t'] = time.time()
     log('Auto glossary: %d term(s) learned from the translations already done (list in dados\\%s).' % (len(achados), os.path.basename(AUTO_GLOSS)))
     return dict(multi=multi, uma=uma, n=len(achados))
+
+
+REGRA_NOMES = ("NAMES: an item, pack, creature, place or product name is either kept ENTIRELY in the original language or translated ENTIRELY. "
+               "Never mix languages inside one name (for example never 'Companheiro Feral Grand'). If unsure, keep the whole name unchanged.\n")
+
+
+def _fmt_auto(x):
+    return '%s = %s (keep as is)' % (x[0], x[1]) if x[0] == x[1] else '%s = %s' % x
+
+
+def nome_quebrado(cfg, orig, antes, depois):
+    """True se a revisao desfez um nome ja consistente: a traducao de antes usava a forma do glossario automatico e a nova nao."""
+    try:
+        for o, t in termos_auto(cfg, orig):
+            if o in orig and t in antes and t not in depois: return True
+    except Exception:
+        pass
+    return False
 
 
 def termos_auto(cfg, trecho, excluir=()):
@@ -805,8 +825,8 @@ def montar_system_rev(cfg, trecho=''):
     au = termos_auto(cfg, trecho, {a.lower() for a, _ in gl})
     if au:
         s += ("\nCONSISTENCY: these terms were already translated this way elsewhere in the game. Use the same translation here "
-              "and never leave them in the original language:\n" + "\n".join("%s = %s" % x for x in au) + "\n")
-    return s
+              "(a term marked 'keep as is' stays in the original language):\n" + "\n".join(_fmt_auto(x) for x in au) + "\n")
+    return s + REGRA_NOMES
 
 
 PROMPT_JOGO = getattr(JOGO, 'PROMPT', 'Star Wars: The Old Republic (dialogue, quests, UI)')
@@ -848,7 +868,8 @@ def _rev_core(cfg, itens, ok, parar):
     for n, it in sel:
         if n in res and res[n].strip() == '=': continue          # o modelo disse que nao precisa mudar: fica como esta (sem recopiar a frase)
         if n in res and valido(it[2], res[n]):
-            if cfg.get('vocab') and erro_digitacao(ok[it[0]], res[n], cfg['vocab']): continue      # a revisao criou um erro de digitacao
+            if cfg.get('vocab') and erro_digitacao(ok[it[0]], res[n], cfg['vocab']): continue
+            if cfg.get('auto_gloss') and cfg.get('auto') and nome_quebrado(cfg, it[2], ok[it[0]], res[n]): continue      # a revisao quebraria um nome ja consistente      # a revisao criou um erro de digitacao
             if cfg.get('gloss_fix'):    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
