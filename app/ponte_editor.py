@@ -413,25 +413,50 @@ class Editor:
 def _editar_glossario(self):
     """Janela para editar o glossario do idioma de destino atual ('termo = traducao', um por linha)."""
     ol = self.ol
-    ol.carregar_glossario()                               # garante que o arquivo exista
     cam = ol.arq_glossario()
+    novo = not os.path.isfile(cam)                        # idioma sem glossario ainda: a janela serve para CRIAR um (so grava ao clicar Create)
+    modelo = ''
+    if novo:
+        try:
+            outros = sorted(f for f in os.listdir(ol.GLOSS_DIR) if f.lower().endswith('.txt') and os.path.join(ol.GLOSS_DIR, f) != cam)
+            outros.sort(key=lambda f: 0 if f.startswith('Brazilian') else 1)
+            if outros:
+                linhas = []
+                with open(os.path.join(ol.GLOSS_DIR, outros[0]), 'r', encoding='utf-8-sig') as f:
+                    for ln in f.read().split('\n'):
+                        t_ = ln.strip()
+                        if t_.startswith('#') or not t_: linhas.append(t_)
+                        elif '=' in t_: linhas.append(t_.split('=', 1)[0].strip() + ' = ')
+                modelo = '\n'.join(linhas) + '\n'
+        except OSError:
+            modelo = ''
+        if not modelo: modelo = '# Glossary for %s. One term per line: English term = translation\n' % ol.IDIOMA_ATUAL[0]
     top = tk.Toplevel(self.root); top.title('Glossary - ' + ol.IDIOMA_ATUAL[0]); top.geometry('720x520'); top.transient(self.root)
-    ttk.Label(top, text='Glossary for %s. One term per line: English term = translation. Lines starting with # are comments.\n'
-                        'Used the next time you click Start / Continue. File: %s' % (ol.IDIOMA_ATUAL[0], cam), justify='left').pack(anchor='w', padx=8, pady=6)
+    if novo:
+        ttk.Label(top, text='There is no glossary for %s yet. This is a NEW one, started with the terms of another language.\n'
+                            'Write the translation after each "=" (lines left empty are ignored), then click Create.\n'
+                            'File: %s' % (ol.IDIOMA_ATUAL[0], cam), justify='left', foreground='#8a4b00').pack(anchor='w', padx=8, pady=6)
+    else:
+        ttk.Label(top, text='Glossary for %s. One term per line: English term = translation. Lines starting with # are comments.\n'
+                            'Used the next time you click Start / Continue. File: %s' % (ol.IDIOMA_ATUAL[0], cam), justify='left').pack(anchor='w', padx=8, pady=6)
     fr = ttk.Frame(top); fr.pack(fill='both', expand=True, padx=8)
     txt = tk.Text(fr, wrap='none', undo=True); sb = ttk.Scrollbar(fr, command=txt.yview); txt.configure(yscrollcommand=sb.set)
     sb.pack(side='right', fill='y'); txt.pack(side='left', fill='both', expand=True)
-    try:
-        with open(cam, 'r', encoding='utf-8-sig') as f: txt.insert('1.0', f.read())
-    except OSError:
-        pass
+    if novo:
+        txt.insert('1.0', modelo)
+    else:
+        try:
+            with open(cam, 'r', encoding='utf-8-sig') as f: txt.insert('1.0', f.read())
+        except OSError:
+            pass
     def salvar_():
         dados = txt.get('1.0', 'end-1c').rstrip('\n') + '\n'
+        os.makedirs(os.path.dirname(cam), exist_ok=True)
         with open(cam, 'w', encoding='utf-8', newline='\n') as f: f.write(dados)
-        self.log('Glossary saved: %s' % cam)
+        self.log('Glossary %s: %s' % ('created' if novo else 'saved', cam))
         top.destroy()
     fb = ttk.Frame(top); fb.pack(pady=8)
-    ttk.Button(fb, text='Save', command=salvar_).pack(side='left', padx=6)
+    ttk.Button(fb, text='Create' if novo else 'Save', command=salvar_).pack(side='left', padx=6)
     ttk.Button(fb, text='Cancel', command=top.destroy).pack(side='left', padx=6)
 
 
