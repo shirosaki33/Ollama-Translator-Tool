@@ -1033,6 +1033,8 @@ def rodar(cfg, log=print, prog=lambda f, m: None, parar=None):
     elif arquivos:
         raise core.PonteErro('All servers went offline. Progress was saved; run again when they are back.')
     log('Summary: %d lines translated, %d failed (see dados\\ollama_falhas.txt).' % (est['feitas'], est['falhas']))
+    if cfg.get('consist_auto') and not parar.is_set():
+        consistencia(cfg, log)
     prog(1.0 if not parar.is_set() else est['feitas'] / max(1, total), 'Done' if not parar.is_set() else 'Stopped')
     return est
 
@@ -1606,6 +1608,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
         resto = violacoes_glossario(pasta, nomes, cfg['glossario'], log)
         log('Glossary check after the fix: %d line(s) still break the glossary%s.' % (len(resto), ' (listed in %s)' % GLOSS_ERROS if resto else ''))
+    elif cfg.get('consist_auto') and not parar.is_set():
+        consistencia(cfg, log)
     return est
 
 
@@ -2474,6 +2478,7 @@ def gui():
                       curtas=tk.BooleanVar(value=bool(salvo.get('rev_curtas', True))))
     usar_think = tk.BooleanVar(value=bool(salvo.get('usar_think', False)))
     auto_gloss = tk.BooleanVar(value=bool(salvo.get('auto_gloss', True)))
+    consist_auto = tk.BooleanVar(value=bool(salvo.get('consist_auto', False)))
     destino = tk.StringVar(value=rotulo_idioma(salvo.get('destino', 'Português do Brasil')))
     def _sync_idioma(*_a):
         IDIOMA_ATUAL[0] = nome_idioma(destino.get())
@@ -2719,7 +2724,7 @@ def gui():
     def guardar():
         salvar_config(dict(
             jogo_raiz=raiz_var.get().strip(), ollama_local=end_local.get().strip() or '127.0.0.1:11434', nao_local=bool(nao_local.get()), cats=([c_ for c_, v_ in cats_sel.items() if v_.get()] if cats_sel else salvo.get('cats', ['conversas'])), repack_para=repack_para.get(), ingles_resto=bool(ingles_resto.get()), modelo=modelo.get() or loc_m['pref'] or salvo.get('modelo', ''), destino=destino.get(),
-            think_on=bool(think_on.get()), think_niv=think_niv.get(), usar_think=bool(usar_think.get()), auto_gloss=bool(auto_gloss.get()),
+            think_on=bool(think_on.get()), think_niv=think_niv.get(), usar_think=bool(usar_think.get()), auto_gloss=bool(auto_gloss.get()), consist_auto=bool(consist_auto.get()),
             rev_completa=bool(rev_etapas['completa'].get()), rev_encaixe=bool(rev_etapas['encaixe'].get()), rev_curtas=bool(rev_etapas['curtas'].get()),
             ctx=num(ctx, pd['ctx']), paralelo=num(par, 1), lote_max=num(lm, pd['lote_max']),
             pcs=[dict(addr=p['addr'].get().strip(), on=bool(p['on'].get()), ctx=num(p['ctx'], pd['ctx']),
@@ -2732,7 +2737,7 @@ def gui():
         loc = dict(ctx=num(ctx, pd['ctx']), paralelo=num(par, 1), lote_max=num(lm, pd['lote_max']),
                    modelo=modelo.get(), think=think_ef(think_on, think_niv))
         cfg = cfg_padrao()
-        cfg['auto_gloss'] = bool(auto_gloss.get())
+        cfg['auto_gloss'] = bool(auto_gloss.get()); cfg['consist_auto'] = bool(consist_auto.get())
         cfg['conciso'] = False      # o texto pode crescer (repack por anexo em en-us); frances ja tem folga
         cfg['prog_arquivo'] = lambda fr, nome: q.put(('pa', (fr, nome)))
         cfg.update(url=local_url(), urls=urls or servidores(), modelo=modelo.get(), idioma=nome_idioma(destino.get()), revisar=False,
@@ -2890,6 +2895,12 @@ def gui():
                         variable=usar_think).pack(anchor='w', padx=20)
         ttk.Label(top, text='Think is slower, but reasons about each line. Translation itself never uses it.',
                   justify='left').pack(anchor='w', padx=36, pady=(0, 6))
+        ttk.Separator(top).pack(fill='x', padx=12, pady=6)
+        ttk.Label(top, text='Always on while ticked (translation and every review, kept for next time):').pack(anchor='w', padx=20)
+        ttk.Checkbutton(top, text='Auto glossary: reuse the translations already used for the same terms (also on the main window)',
+                        variable=auto_gloss).pack(anchor='w', padx=28)
+        ttk.Checkbutton(top, text='Consistency pass: at the end of every translation and review, identical short texts get the same translation',
+                        variable=consist_auto).pack(anchor='w', padx=28)
         modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False)
         ttk.Separator(top).pack(fill='x', padx=12, pady=6)
         ttk.Label(top, text='What to do:').pack(anchor='w', padx=20)
