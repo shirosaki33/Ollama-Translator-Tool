@@ -694,10 +694,10 @@ def montar_system_gloss(cfg, trecho):
             "For each block: if the ORIGINAL contains a glossary term and the TRANSLATION does not use the glossary form, replace ONLY that "
             "wrong word or phrase with the glossary form (adjusting gender/number agreement of the words right next to it if needed). "
             "Keep EVERY other word of the translation exactly as it is - do not rephrase, improve or re-translate anything else. "
-            "If the translation already follows the glossary, repeat it unchanged.\n"
+            "If the translation already follows the glossary, do NOT rewrite it: write only the equals sign = as the translation.\n"
             "GLOSSARY (follow any note after ':'):\n%s\n"
             "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\n"
-            "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION. Nothing else.\n"
+            "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION (or only = when nothing changes). Nothing else.\n"
             "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
             "Keep placeholders such as <<1>> and any <...> tags and [bracketed tags] EXACTLY unchanged. Never add comments."
             ) % (cfg['origem'], cfg['idioma'], "\n".join("%s = %s" % x for x in gl))
@@ -707,9 +707,9 @@ def montar_system_rev(cfg, trecho=''):
     s = (
         "You are a senior game localization reviewer for Star Wars: The Old Republic. You receive blocks with an "
         "ORIGINAL text in %s and a draft TRANSLATION in %s. Fix mistranslations, unnatural wording, wrong tone, "
-        "gender/number agreement, omitted or added meaning, and inconsistent terms. If the draft is already good, repeat it unchanged.\n"
+        "gender/number agreement, omitted or added meaning, and inconsistent terms. If the draft is already good, do NOT rewrite it: write only the equals sign = as the translation.\n"
         "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\n"
-        "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION (never repeat the number inside the text). Nothing else.\n"
+        "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION, or only = when the draft needs no change (never repeat the number inside the text). Nothing else.\n"
         "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
         "Keep placeholders such as <<1>> or <<2[%%d/%%d]>> and any <...> tags EXACTLY unchanged. "
         "Never leave text cut off mid-sentence. Never add comments."
@@ -765,6 +765,7 @@ def _rev_core(cfg, itens, ok, parar):
     res = interpretar(r, len(itens))
     novo = dict(ok)
     for n, it in sel:
+        if n in res and res[n].strip() == '=': continue          # o modelo disse que nao precisa mudar: fica como esta (sem recopiar a frase)
         if n in res and valido(it[2], res[n]):
             if cfg.get('vocab') and erro_digitacao(ok[it[0]], res[n], cfg['vocab']): continue      # a revisao criou um erro de digitacao
             if cfg.get('gloss_fix'):    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
