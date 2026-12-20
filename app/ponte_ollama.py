@@ -1005,7 +1005,9 @@ def montar_system_gloss(cfg, trecho):
             "Keep EVERY other word of the translation exactly as it is - do not rephrase, improve or re-translate anything else. "
             "If the translation already follows the glossary, do NOT rewrite it: write only the equals sign = as the translation.\n"
             "GLOSSARY (follow any note after ':'):\n%s\n"
-            "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\n"
+            "A block may have a PROBLEM line naming the glossary term that is wrong in the translation: read the WHOLE sentence to understand it, "
+            "then fix only that term.\n"
+            "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\n(PROBLEM: ... only when known)\n"
             "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION (or only = when nothing changes). Nothing else.\n"
             "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
             "Keep placeholders such as <<1>> and any <...> tags and [bracketed tags] EXACTLY unchanged. Never add comments."
@@ -1086,7 +1088,12 @@ def _rev_core(cfg, itens, ok, parar):
     sel = [(k + 1, it) for k, it in enumerate(itens) if it[0] in ok]
     if not sel: return ok, True
     bad = bool(cfg.get('badfix'))
+    gfx = bool(cfg.get('gloss_fix'))
+    if gfx and '_regras_g' not in cfg: cfg['_regras_g'] = regras_glossario(cfg.get('glossario') or [])
     def _prob(it):
+        if gfx:
+            vs = violacoes_linha(cfg['_regras_g'], it[2], ok[it[0]])
+            return ''.join('\nPROBLEM: the term "%s" must be translated as "%s", but the translation does not use it' % (t, ' / '.join(_formas_glossario(v))) for t, v in vs[:3])
         pe = palavra_errada(it[2], ok[it[0]], cfg.get('idioma')) if bad else None
         return ('\nPROBLEM: the word "%s" is wrong%s' % (pe[0], (' (it should be: %s)' % pe[1]) if pe[1] else '')) if pe else ''
     blocos = '\n'.join('%d\nORIGINAL: %s\nTRANSLATION: %s%s' % (n, it[2], ok[it[0]], _prob(it)) for n, it in sel)
@@ -1104,6 +1111,7 @@ def _rev_core(cfg, itens, ok, parar):
             if cfg.get('vocab') and erro_digitacao(ok[it[0]], res[n], cfg['vocab']): continue
             if cfg.get('auto_gloss') and cfg.get('auto') and nome_quebrado(cfg, it[2], ok[it[0]], res[n]): continue      # a revisao quebraria um nome ja consistente      # a revisao criou um erro de digitacao
             if bad and palavra_errada(it[2], res[n], cfg.get('idioma')): continue          # ainda com palavra errada: descarta
+            if gfx and violacoes_linha(cfg['_regras_g'], it[2], ok[it[0]]) and violacoes_linha(cfg['_regras_g'], it[2], res[n]): continue          # ainda quebra o glossario: descarta
             if cfg.get('gloss_fix') or bad:    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
@@ -1866,6 +1874,16 @@ def _formas_glossario(valor):
     v = re.sub(r'\([^)]*\)', ' ', valor.split(':', 1)[0])
     fs = [x.strip() for x in re.split(r'\s+ou\s+|/|,', v) if x.strip()]
     return fs or [valor.strip()]
+
+
+def regras_glossario(glossario):
+    return [(t, v, re.compile(r'(?<!\w)' + re.escape(t) + r'(?!\w)'), [f.lower() for f in _formas_glossario(v)]) for t, v in glossario]
+
+
+def violacoes_linha(regras, en, pt):
+    """[(termo, valor)] do glossario manual que o original tem e a traducao nao usa."""
+    tl = pt.lower()
+    return [(t, v) for t, v, rx, fs in regras if rx.search(en) and not any(f in tl for f in fs)]
 
 
 def violacoes_glossario(pasta, nomes, glossario, log=print, cfg=None):
@@ -3616,7 +3634,7 @@ def gui():
         cfg.update(pular_falhas=bool(op.get('pular_falhas')), refazer_rev=bool(op.get('refazer_rev')) and m == 'full',
                    consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list', badfix=m == 'badfix',
                    gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
-        if m in ('marked', 'badfix'): cfg['think_rev'] = True
+        if m in ('marked', 'badfix', 'fix'): cfg['think_rev'] = True
         if op.get('cats'): cfg['cats'] = list(op['cats'])
         if m == 'reader':
             cfg['think_rev'] = False; cfg['reler'] = bool(op.get('reler'))
@@ -3691,7 +3709,7 @@ def gui():
                 w_ = ttk.Checkbutton(fm, text=sub[0], variable=sub[1]); w_.pack(anchor='w', padx=36); extras_[val] = w_
         modo_('Full review - the model re-reads every translation and polishes it', 'full',
               ('Redo: also review again lines already reviewed (e.g. after changing the model)', refazer_v))
-        modo_('Glossary fix - only corrects glossary terms; the rest of the sentence stays', 'fix',
+        modo_('Glossary fix - Think reads the whole sentence and fixes ONLY the glossary term; the rest stays', 'fix',
               ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
         modo_('Fix bad words - Think reads the whole sentence and fixes ONLY the wrong word (list: Edit translations > Wrong words...)', 'badfix')
         modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
@@ -3710,10 +3728,10 @@ def gui():
         def atualizar_(*_):
             m_ = modo.get()
             for val, w in extras_.items(): w.state(['!disabled'] if m_ == val else ['disabled'])
-            w_think.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
+            w_think.state(['!disabled'] if m_ in ('full',) else ['disabled'])
             if m_ == 'reader': usar_think.set(False)
             w_pular.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
-            if m_ in ('marked', 'badfix'): usar_think.set(True)
+            if m_ in ('marked', 'badfix', 'fix'): usar_think.set(True)
         modo.trace_add('write', atualizar_); atualizar_()
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():

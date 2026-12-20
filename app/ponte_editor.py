@@ -11,7 +11,7 @@ BANCO_IMP = os.path.join(core.DADOS, 'banco_importados.txt')    # vindas do banc
 DB_CAMINHOS = [os.path.join(core.AQUI, 'baixados', 'SWToR', 'translate_pt.db3'),
                os.path.join(core.AQUI, 'translate_pt.db3')]
 FILTROS = ['All lines', 'Untranslated', 'Translated', 'Has short version', 'Think queue (bad short lines)',
-           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)', 'Marked for review', 'Marked for review: bad words']
+           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)', 'Marked for review', 'Marked for review: bad words', 'Breaks the glossary']
 RE_TAG = re.compile(r'^\s*\[[^\]]{1,60}\]')
 TODOS = '(all files)'
 TODAS = 'All parts'
@@ -148,6 +148,7 @@ class Editor:
         if filtro == FILTROS[6]: return u in self.manual
         if filtro == FILTROS[7]: return u in self.banco
         if filtro == FILTROS[8]: return (nome, u) in self.marcas
+        if filtro == FILTROS[10]: return pt != en and bool(self.ol.violacoes_linha(self._regras_g, en, pt))
         if filtro == FILTROS[9]: return pt != en and bool(self.ol.palavra_errada(en, pt, self.ol.IDIOMA_ATUAL[0]))
         return True
 
@@ -163,6 +164,7 @@ class Editor:
         nomes = (sum((self.arqs[k] for k in self.cats), []) if c == TODAS else self.arqs.get(c, [])) if sel == TODOS else [sel]
         filtro, busca, lado = self.v_filtro.get(), self.v_busca.get().strip().lower(), self.v_lado.get()
         self.marcas = self.ol.ler_marcas(); self.motivos = self.ol.ler_motivos_marcas()
+        self._regras_g = self.ol.regras_glossario(self.ol.carregar_glossario(self.ol.IDIOMA_ATUAL[0]))
         itens = []
         for n in nomes:
             a = self.arquivo(n)
@@ -229,6 +231,7 @@ class Editor:
             trav = self.travado(n)
             tp = tk.Text(fr, width=46, height=max(h(en), h(pt)), wrap='word', font=('Segoe UI', 10), undo=True); tp.insert('1.0', pt)
             self.destacar(tp, en, pt, (n, u))
+            self.destacar_termos(te, en, pt)
             if self.pendente(a, u): tp.config(bg='#fdecec')
             if (n, u) in self.marcas and not trav: tp.config(bg='#fff0d9')       # linha marcada: fundo laranja claro
             if trav: tp.config(bg='#e4e4e4', state='disabled')
@@ -296,6 +299,17 @@ class Editor:
                 tr += [(m.start(), m.end()) for m in re.finditer(re.escape(q.group(1)), pt, flags=re.I)]
             for a_, b_ in tr:
                 tp.tag_add('erro', '1.0+%dc' % a_, '1.0+%dc' % b_)
+        except Exception:
+            pass
+
+    def destacar_termos(self, te, en, pt):
+        """No texto original, pinta de amarelo os termos do glossario que a traducao nao usa (ex.: Marauder sem Devastador)."""
+        try:
+            te.tag_configure('termo', background='#ffe066', foreground='#5a4200', font=('Segoe UI', 10, 'bold'))
+            if pt == en: return
+            for t, v in self.ol.violacoes_linha(self._regras_g, en, pt):
+                for m in re.finditer(r'(?<!\w)' + re.escape(t) + r'(?!\w)', en):
+                    te.tag_add('termo', '1.0+%dc' % m.start(), '1.0+%dc' % m.end())
         except Exception:
             pass
 
