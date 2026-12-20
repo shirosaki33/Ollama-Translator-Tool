@@ -967,7 +967,7 @@ def chat(cfg, system, user, parar, extra=None):
         if nivel in ORCAMENTO_THINK and not cfg.get('_think_ruim', {}).get(url):
             corpo['think'] = nivel
             corpo['options']['num_predict'] = min(int(len(user) / 1.2) + 256 + ORCAMENTO_THINK[nivel], max(512, ctx_u - 300))
-        elif cfg['sem_think'] and not cfg.get('_think_ruim', {}).get(url):
+        elif cfg.get('forcar_sem_think') or (cfg['sem_think'] and not cfg.get('_think_ruim', {}).get(url)):
             corpo['think'] = False
         try:
             try:
@@ -1192,7 +1192,8 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
     urls = list(cfg.get('leitores') or [])
     if not urls and standalone: urls = list(cfg.get('urls') or [cfg['url']])
     if not urls: return
-    base = dict(cfg); base['think_rev'] = False; base.pop('_pool', None)
+    base = dict(cfg); base['think_rev'] = False; base['forcar_sem_think'] = True; base.pop('_pool', None)      # o Leitor nunca usa Think
+    pens0 = {u_: STATS.get(u_, {}).get('think', 0) for u_ in urls}; avisou = [False]
     base['glossario'] = carregar_glossario(cfg.get('idioma'))
     pasta = cfg['pasta']
     tam = max(5, min(30, int(cfg.get('lote_max') or 20)))
@@ -1315,6 +1316,13 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
                     if parar.is_set() or (fim_ev is not None and fim_ev.is_set()): break
                     time.sleep(1)
                 continue
+            if not avisou[0]:
+                gastos = {u_: STATS.get(u_, {}).get('think', 0) - pens0[u_] for u_ in urls}
+                if any(v_ > 0 for v_ in gastos.values()):
+                    avisou[0] = True
+                    log('Reader: WARNING - the model is "thinking" (%s characters) even though Think is off for the Reader. '
+                        'This model may ignore the no-think setting; use a non-thinking model/PC for the Reader if it is slow.'
+                        % ', '.join('%s: %d' % (u_, v_) for u_, v_ in gastos.items() if v_ > 0))
             if time.time() - ult_log[0] > 60:
                 log('Reader: %d line(s) read, %d marked (%d by checks (tags, spelling, garbage), %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
                 ult_log[0] = time.time()
