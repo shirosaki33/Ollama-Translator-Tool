@@ -11,7 +11,7 @@ BANCO_IMP = os.path.join(core.DADOS, 'banco_importados.txt')    # vindas do banc
 DB_CAMINHOS = [os.path.join(core.AQUI, 'baixados', 'SWToR', 'translate_pt.db3'),
                os.path.join(core.AQUI, 'translate_pt.db3')]
 FILTROS = ['All lines', 'Untranslated', 'Translated', 'Has short version', 'Think queue (bad short lines)',
-           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)', 'Marked for review']
+           'Starts with [tag]', 'Edited by me', 'From database (unreviewed)', 'Marked for review', 'Marked for review: bad words']
 RE_TAG = re.compile(r'^\s*\[[^\]]{1,60}\]')
 TODOS = '(all files)'
 TODAS = 'All parts'
@@ -62,7 +62,7 @@ class Editor:
         top = self.top = tk.Toplevel(root); top.title('Edit translations'); top.geometry('1380x780')
         top.protocol('WM_DELETE_WINDOW', self.fechar)
         top.after(2000, self._vigia)
-        self.v_cat = tk.StringVar(value=self.rot.get(self.cats[0], self.cats[0]) if self.cats else ''); self.v_arq = tk.StringVar(value=TODOS)
+        self.v_cat = tk.StringVar(value=TODAS); self.v_arq = tk.StringVar(value=TODOS)
         self.v_filtro = tk.StringVar(value=FILTROS[0]); self.v_busca = tk.StringVar(); self.v_lado = tk.StringVar(value='en')
         self.v_tam = tk.IntVar(value=20); self.v_db = tk.BooleanVar(value=False)
         f1 = ttk.Frame(top); f1.pack(fill='x', padx=8, pady=(8, 2))
@@ -148,6 +148,7 @@ class Editor:
         if filtro == FILTROS[6]: return u in self.manual
         if filtro == FILTROS[7]: return u in self.banco
         if filtro == FILTROS[8]: return (nome, u) in self.marcas
+        if filtro == FILTROS[9]: return pt != en and bool(self.ol.palavra_errada(en, pt, self.ol.IDIOMA_ATUAL[0]))
         return True
 
     def trocou_cat(self):
@@ -227,6 +228,7 @@ class Editor:
             te = tk.Text(fr, width=46, height=h(en), wrap='word', bg='#f0f0f0', font=('Segoe UI', 10)); te.insert('1.0', en); te.config(state='disabled'); te.pack(side='left', padx=2)
             trav = self.travado(n)
             tp = tk.Text(fr, width=46, height=max(h(en), h(pt)), wrap='word', font=('Segoe UI', 10), undo=True); tp.insert('1.0', pt)
+            self.destacar(tp, en, pt, (n, u))
             if self.pendente(a, u): tp.config(bg='#fdecec')
             if (n, u) in self.marcas and not trav: tp.config(bg='#fff0d9')       # linha marcada: fundo laranja claro
             if trav: tp.config(bg='#e4e4e4', state='disabled')
@@ -278,6 +280,24 @@ class Editor:
             self.linhas_ui.append(rec)
         self.cv.yview_moveto(0)
         self.l_st.config(text='%d line(s) shown.' % len(pag) if pag else 'Nothing to show with this filter/search.')
+
+    def destacar(self, tp, en, pt, chave):
+        """Pinta de vermelho, na caixa da traducao, o trecho com erro: palavras da lista de erradas e a primeira citacao do motivo do Reader."""
+        try:
+            tp.tag_configure('erro', background='#ff9e9e', foreground='#7a0000', font=('Segoe UI', 10, 'bold'))
+            tr = []
+            rx, _sug = self.ol.palavras_erradas(self.ol.IDIOMA_ATUAL[0])
+            if rx and pt != en:
+                ja = {m.group(0).lower() for m in rx.finditer(en)}
+                tr += [(m.start(), m.end()) for m in rx.finditer(pt) if m.group(0).lower() not in ja]
+            mot = self.motivos.get(chave) if chave in self.marcas else None
+            q = re.search(r'"([^"]{2,80})"', mot or '')
+            if q:
+                tr += [(m.start(), m.end()) for m in re.finditer(re.escape(q.group(1)), pt, flags=re.I)]
+            for a_, b_ in tr:
+                tp.tag_add('erro', '1.0+%dc' % a_, '1.0+%dc' % b_)
+        except Exception:
+            pass
 
     def dica(self, w, t):
         def mostra(ev):

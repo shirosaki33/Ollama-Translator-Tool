@@ -1012,6 +1012,18 @@ def montar_system_gloss(cfg, trecho):
             ) % (cfg['origem'], cfg['idioma'], "\n".join("%s = %s" % x for x in gl)) + _bloco_auto_gloss(cfg, trecho, gl)
 
 
+def montar_system_bad(cfg, trecho=''):
+    return ("You fix ONLY wrong or misspelled words in game translations. You receive blocks with an ORIGINAL text in %s, a TRANSLATION in %s "
+            "and a PROBLEM line naming the wrong word in the translation (a word the model invented or misspelled, e.g. 'dogeto' or 'Iso' instead of 'Isso').\n"
+            "Read the WHOLE sentence to understand its meaning, then replace ONLY the wrong word (or the few words around it that must change with it) "
+            "by the correct word that fits the context. Keep EVERY other word exactly as it is - do not rephrase, improve or re-translate anything else.\n"
+            "INPUT format, one block per number:\nNUMBER\nORIGINAL: ...\nTRANSLATION: ...\nPROBLEM: ...\n"
+            "OUTPUT: for each block exactly one line: the NUMBER, then one tab character (invisible whitespace), then the FINAL TRANSLATION. Nothing else.\n"
+            "RULES: the two characters \\n are a literal line break marker, keep each one where it is. "
+            "Keep placeholders such as <<1>> and any <...> tags and [bracketed tags] EXACTLY unchanged. Never add comments."
+            ) % (cfg['origem'], cfg['idioma'])
+
+
 def _bloco_auto_gloss(cfg, trecho, gl):
     """Termos do glossario automatico que aparecem no trecho: o Glossary fix trata como se fossem do glossario manual."""
     au = termos_auto(cfg, trecho, {a.lower() for a, _ in gl})
@@ -1043,7 +1055,7 @@ def montar_system_rev(cfg, trecho=''):
     if au:
         s += ("\nCONSISTENCY: these terms were already translated this way elsewhere in the game. Use the same translation here "
               "(a term marked 'keep as is' stays in the original language):\n" + "\n".join(_fmt_auto(x) for x in au) + "\n")
-    return s + REGRA_NOMES
+    return s          # (a regra de nomes/mistura de idiomas foi tirada do Review por enquanto)
 
 
 PROMPT_JOGO = getattr(JOGO, 'PROMPT', 'Star Wars: The Old Republic (dialogue, quests, UI)')
@@ -1073,10 +1085,14 @@ def _rev_core(cfg, itens, ok, parar):
     """-> (novo, houve_resposta). itens: [(idx, uid, orig)]; ok: {idx: traducao}"""
     sel = [(k + 1, it) for k, it in enumerate(itens) if it[0] in ok]
     if not sel: return ok, True
-    blocos = '\n'.join('%d\nORIGINAL: %s\nTRANSLATION: %s' % (n, it[2], ok[it[0]]) for n, it in sel)
+    bad = bool(cfg.get('badfix'))
+    def _prob(it):
+        pe = palavra_errada(it[2], ok[it[0]], cfg.get('idioma')) if bad else None
+        return ('\nPROBLEM: the word "%s" is wrong%s' % (pe[0], (' (it should be: %s)' % pe[1]) if pe[1] else '')) if pe else ''
+    blocos = '\n'.join('%d\nORIGINAL: %s\nTRANSLATION: %s%s' % (n, it[2], ok[it[0]], _prob(it)) for n, it in sel)
     try:
         trecho = '\n'.join(it[2] for _n, it in sel)
-        r = _chat_seguro(cfg, montar_system_gloss(cfg, trecho) if cfg.get('gloss_fix') else montar_system_rev(cfg, trecho), blocos, parar)
+        r = _chat_seguro(cfg, montar_system_bad(cfg, trecho) if bad else montar_system_gloss(cfg, trecho) if cfg.get('gloss_fix') else montar_system_rev(cfg, trecho), blocos, parar)
     except core.PonteErro:
         return ok, False
     if not r: return ok, False
@@ -1087,7 +1103,8 @@ def _rev_core(cfg, itens, ok, parar):
         if n in res and valido(it[2], res[n]):
             if cfg.get('vocab') and erro_digitacao(ok[it[0]], res[n], cfg['vocab']): continue
             if cfg.get('auto_gloss') and cfg.get('auto') and nome_quebrado(cfg, it[2], ok[it[0]], res[n]): continue      # a revisao quebraria um nome ja consistente      # a revisao criou um erro de digitacao
-            if cfg.get('gloss_fix'):    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
+            if bad and palavra_errada(it[2], res[n], cfg.get('idioma')): continue          # ainda com palavra errada: descarta
+            if cfg.get('gloss_fix') or bad:    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
                 import difflib
                 if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
             elif ok[it[0]] != it[2] and not cfg.get('marcadas'):    # revisao normal: e polimento, nao reescrita. Mudou demais uma frase que ja estava traduzida -> descarta
@@ -1124,7 +1141,6 @@ _MARCAS_L = threading.Lock()
 SYSTEM_LEITOR = (
     "You are a strict quality checker of video game localization (%s -> %s) for Star Wars: The Old Republic.\n"
     "You receive numbered lines; each has the ORIGINAL text and its TRANSLATION. Find only CLEAR problems in the translation:\n"
-    "- part of the original left untranslated, or a name half translated and half not (mixed languages);\n"
     "- wrong or opposite meaning; missing or invented content; garbled, truncated or repeated words;\n"
     "- wrong word for the context (for example a verb that does not fit), or a sentence that does not read as natural %s;\n"
     "- spelling mistakes, invented or misspelled words (for example 'Iso' instead of 'Isso', or made-up words like 'doget'), repeated words, wrong agreement or grammar that makes it read wrong.\n"
@@ -1334,6 +1350,7 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
     log('Reader: finished. %d line(s) read, %d marked (%d by checks (tags, spelling, garbage), %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
 
 
+CHECAR_INGLES = False       # trecho em ingles misturado na traducao: desligado por enquanto
 _ING_PAL = {'the', 'and', 'you', 'your', 'with', 'this', 'that', 'are', 'from', 'have', 'not', 'what', 'they'}
 _RE_PAL_MIN = re.compile(r"[a-z]+")
 
@@ -1348,7 +1365,7 @@ def motivo_texto(en, pt, vocab, dele, idioma):
     m_ = re.search(r"(?<!\w)([^\W\d_]{3,})\s+\1(?!\w)", pt, flags=re.I | re.U)
     if m_ and not re.search(r"(?<!\w)%s\s+%s(?!\w)" % ((re.escape(m_.group(1)),) * 2), en, flags=re.I | re.U) and m_.group(1).lower() not in ('that', 'had', 'bye', 'very'):
         return ('palavra repetida: "%s %s"' if port else 'repeated word: "%s %s"') % (m_.group(1), m_.group(1))
-    if port:
+    if port and CHECAR_INGLES:
         ing = {w for w in _RE_PAL_MIN.findall(re.sub(r'<[^>]*>|\[[^\]]*\]', ' ', pt)) if w in _ING_PAL}
         if len(ing) >= 2 and len(pt) < 400 and pt != en:
             return ('trecho em ingles sem traduzir: "%s"' if port else 'English left untranslated: "%s"') % ' / '.join(sorted(ing)[:3])
@@ -1922,6 +1939,19 @@ def corrigir_tags_glossario(pasta, nomes, glossario, log=print):
     return total
 
 
+def linhas_com_palavras_erradas(pasta, nomes, idioma=None):
+    """{arquivo: {uid}} das linhas traduzidas que usam uma palavra da lista de palavras erradas (e o original nao)."""
+    out = {}
+    if not palavras_erradas(idioma)[0]: return out
+    for n in nomes:
+        po = os.path.join(core.ORIG, n)
+        orig = {l[1]: l[2] for l in ler_arquivo(po) if l[0] == 'U'} if os.path.isfile(po) else {}
+        for l in ler_arquivo(os.path.join(pasta, n)):
+            if l[0] == 'U' and l[2] != orig.get(l[1], l[2]) and palavra_errada(orig.get(l[1], ''), l[2], idioma):
+                out.setdefault(n, set()).add(l[1])
+    return out
+
+
 def linhas_com_termos(pasta, nomes, glossario, cfg=None):
     """{arquivo: {uid}} das linhas traduzidas cujo ingles usa algum termo (que nao e tag) do glossario."""
     rx = [re.compile(r'(?<!\w)' + re.escape(a) + r'(?!\w)') for a, b in glossario if not (a.startswith('[') and b.startswith('['))]
@@ -1978,7 +2008,8 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     pasta = cfg['pasta']
     preparar_pasta(pasta, log)
     cfg['glossario'] = carregar_glossario(cfg.get('idioma'))
-    gfix = bool(cfg.get('gloss_fix') or cfg.get('gloss_listar'))     # so as linhas que quebram o glossario
+    gfix = bool(cfg.get('gloss_fix') or cfg.get('gloss_listar') or cfg.get('badfix'))     # so as linhas que quebram o glossario / tem palavra errada
+    badfix = bool(cfg.get('badfix'))
     pular_f = bool(cfg.get('pular_falhas'))
     marc = bool(cfg.get('marcadas'))
     if marc:        # Review so das linhas marcadas no log: volta ao texto anterior e revisa de novo (com Think)
@@ -2025,7 +2056,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     bloquear(nomes)        # o Editor nao mexe nestes arquivos enquanto a tarefa estiver rodando
     if gfix and not cfg.get('gloss_listar'):        # continua de onde parou, enquanto o glossario for o mesmo
         import hashlib
-        gh = '#' + hashlib.md5(repr(cfg['glossario']).encode('utf-8')).hexdigest()
+        gh = '#' + hashlib.md5((('bad' + (palavras_erradas(cfg.get('idioma'))[0].pattern if palavras_erradas(cfg.get('idioma'))[0] else '')) if badfix else repr(cfg['glossario'])).encode('utf-8')).hexdigest()
         try:
             with open(GLOSS_FEITOS, 'r', encoding='ascii', errors='ignore') as f:
                 ok_h = f.readline().strip() == gh
@@ -2038,7 +2069,12 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             os.makedirs(core.DADOS, exist_ok=True)
             with open(GLOSS_FEITOS, 'w', encoding='ascii') as f: f.write(gh + '\n')
         pular |= gdone
-    if gfix:
+    if badfix:
+        viol = linhas_com_palavras_erradas(pasta, nomes, cfg.get('idioma'))
+        log('Fix bad words: %d line(s) use a word from the "wrong words" list.' % sum(len(v) for v in viol.values()))
+        if not viol:
+            return dict(mudou=0, feitas=0)
+    elif gfix:
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
         viol, lista_v = _checar_glossario(cfg, pasta, nomes, log)
         if cfg.get('gloss_todas') and not cfg.get('gloss_listar'):
@@ -2265,7 +2301,10 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         try: os.remove(GLOSS_FEITOS if gfix else REV_REFAZER)         # terminou: a proxima rodada comeca do zero
         except OSError: pass
     log('Review: %d lines checked, %d changed, in %s.' % (est['feitas'], est['mudou'], _hms(time.time() - est['t0'])))
-    if gfix:
+    if badfix:
+        resto = linhas_com_palavras_erradas(pasta, nomes, cfg.get('idioma'))
+        log('Bad words check after the fix: %d line(s) still use a wrong word (see Edit translations > Show > "Marked for review: bad words").' % sum(len(v) for v in resto.values()))
+    elif gfix:
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
         resto = violacoes_glossario(pasta, nomes, cfg['glossario'], log, cfg)
         log('Glossary check after the fix: %d line(s) still break the glossary%s.' % (len(resto), ' (listed in %s)' % GLOSS_ERROS if resto else ''))
@@ -3575,9 +3614,9 @@ def gui():
         cfg = cfg_tela()
         m = op.get('modo', 'full')
         cfg.update(pular_falhas=bool(op.get('pular_falhas')), refazer_rev=bool(op.get('refazer_rev')) and m == 'full',
-                   consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list',
+                   consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list', badfix=m == 'badfix',
                    gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
-        if m == 'marked': cfg['think_rev'] = True
+        if m in ('marked', 'badfix'): cfg['think_rev'] = True
         if op.get('cats'): cfg['cats'] = list(op['cats'])
         if m == 'reader':
             cfg['think_rev'] = False; cfg['reler'] = bool(op.get('reler'))
@@ -3588,7 +3627,7 @@ def gui():
             messagebox.showinfo('Review', 'Select at least one part to translate.', parent=pai or root); return False
         guardar()
         cfg['pausar'] = lambda: pausando['v']
-        guardavel = m in ('full', 'fix', 'marked')          # consistencia e lista rapida nao precisam de pausa
+        guardavel = m in ('full', 'fix', 'marked', 'badfix')          # consistencia e lista rapida nao precisam de pausa
         if not retomar: pausa_limpar()
         if guardavel: pausa_gravar(dict(op, cats=list(cfg['cats']), modo=m), 'running')
         pausando['v'] = False; estado['tarefa'] = 'review' if guardavel else None
@@ -3654,6 +3693,7 @@ def gui():
               ('Redo: also review again lines already reviewed (e.g. after changing the model)', refazer_v))
         modo_('Glossary fix - only corrects glossary terms; the rest of the sentence stays', 'fix',
               ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
+        modo_('Fix bad words - Think reads the whole sentence and fixes ONLY the wrong word (list: Edit translations > Wrong words...)', 'badfix')
         modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
         modo_('Marked lines only - lines you marked (log link or Editor): restored and redone WITH Think', 'marked')
@@ -3673,7 +3713,7 @@ def gui():
             w_think.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
             if m_ == 'reader': usar_think.set(False)
             w_pular.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
-            if m_ == 'marked': usar_think.set(True)
+            if m_ in ('marked', 'badfix'): usar_think.set(True)
         modo.trace_add('write', atualizar_); atualizar_()
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():
