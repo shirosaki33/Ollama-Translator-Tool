@@ -14,6 +14,7 @@ FILTROS = ['All lines', 'Untranslated', 'Translated', 'Has short version', 'Thin
            'Starts with [tag]', 'Edited by me', 'From database (unreviewed)', 'Marked for review']
 RE_TAG = re.compile(r'^\s*\[[^\]]{1,60}\]')
 TODOS = '(all files)'
+TODAS = 'All parts'
 
 
 def _ler_ids(caminho):
@@ -66,7 +67,7 @@ class Editor:
         self.v_tam = tk.IntVar(value=20); self.v_db = tk.BooleanVar(value=False)
         f1 = ttk.Frame(top); f1.pack(fill='x', padx=8, pady=(8, 2))
         ttk.Label(f1, text='Part:').pack(side='left')
-        cb = ttk.Combobox(f1, textvariable=self.v_cat, values=[self.rot.get(c, c) for c in self.cats], width=14, state='readonly'); cb.pack(side='left', padx=4)
+        cb = ttk.Combobox(f1, textvariable=self.v_cat, values=[TODAS] + [self.rot.get(c, c) for c in self.cats], width=14, state='readonly'); cb.pack(side='left', padx=4)
         cb.bind('<<ComboboxSelected>>', lambda e: self.trocou_cat())
         ttk.Label(f1, text='File:').pack(side='left', padx=(8, 0))
         self.cb_arq = ttk.Combobox(f1, textvariable=self.v_arq, width=22, state='readonly'); self.cb_arq.pack(side='left', padx=4)
@@ -150,14 +151,14 @@ class Editor:
 
     def trocou_cat(self):
         c = self.rev.get(self.v_cat.get(), self.v_cat.get())
-        self.cb_arq['values'] = [TODOS] + self.arqs.get(c, []); self.v_arq.set(TODOS)
+        self.cb_arq['values'] = [TODOS] + ([] if c == TODAS else self.arqs.get(c, [])); self.v_arq.set(TODOS)
         self.recarregar()
 
     def recarregar(self, manter=False):
         if not self.confirmar(): return
         self.top.config(cursor='watch'); self.top.update_idletasks()
         c, sel = self.rev.get(self.v_cat.get(), self.v_cat.get()), self.v_arq.get()
-        nomes = self.arqs.get(c, []) if sel == TODOS else [sel]
+        nomes = (sum((self.arqs[k] for k in self.cats), []) if c == TODAS else self.arqs.get(c, [])) if sel == TODOS else [sel]
         filtro, busca, lado = self.v_filtro.get(), self.v_busca.get().strip().lower(), self.v_lado.get()
         self.marcas = self.ol.ler_marcas(); self.motivos = self.ol.ler_motivos_marcas()
         itens = []
@@ -375,7 +376,7 @@ class Editor:
         def trab():
             try:
                 precisa = collections.defaultdict(list)             # ingles -> [(arquivo, uid)]
-                for n in self.arqs.get(c, []):
+                for n in (sum((self.arqs[k] for k in self.cats), []) if c == TODAS else self.arqs.get(c, [])):
                     a = self.arquivo(n)
                     for u in a['orig']:
                         if self.pendente(a, u) and a['orig'][u].strip(): precisa[a['orig'][u]].append((n, u))

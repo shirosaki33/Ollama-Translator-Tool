@@ -1061,13 +1061,15 @@ CFG_TELA = None     # preenchido pela janela principal: o Editor usa para pegar 
 
 
 LEITOR_LIDAS = os.path.join(core.DADOS, 'leitor_lidas.txt')      # linhas que o Leitor ja leu (nao le de novo)
+LEITOR_VERSAO = '#v2'          # sobe quando as checagens mudam: o Leitor le tudo de novo uma vez
 _MARCAS_L = threading.Lock()
 SYSTEM_LEITOR = (
     "You are a strict quality checker of video game localization (%s -> %s) for Star Wars: The Old Republic.\n"
     "You receive numbered lines; each has the ORIGINAL text and its TRANSLATION. Find only CLEAR problems in the translation:\n"
     "- part of the original left untranslated, or a name half translated and half not (mixed languages);\n"
     "- wrong or opposite meaning; missing or invented content; garbled, truncated or repeated words;\n"
-    "- wrong word for the context (for example a verb that does not fit), or a sentence that does not read as natural %s.\n"
+    "- wrong word for the context (for example a verb that does not fit), or a sentence that does not read as natural %s;\n"
+    "- spelling mistakes, invented or misspelled words (for example 'Iso' instead of 'Isso', or made-up words like 'doget'), repeated words, wrong agreement or grammar that makes it read wrong.\n"
     "Do NOT flag style preferences, synonyms, names kept in the original language, or small wording differences.\n"
     "ANSWER with one line per problematic line, in this form:  <number>: <short reason written in %s, quoting the problematic word or phrase>\n"
     "Example:  3: a frase \"termo\" nao faz sentido aqui (reason in the target language, quoting the text)\n"
@@ -1136,7 +1138,18 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
     base['glossario'] = carregar_glossario(cfg.get('idioma'))
     pasta = cfg['pasta']
     tam = max(5, min(30, int(cfg.get('lote_max') or 20)))
+    try:        # versao das checagens: mudou -> le tudo de novo uma vez (ou quando o usuario pede "read again")
+        with open(LEITOR_LIDAS, 'r', encoding='ascii', errors='ignore') as f_: v_ok = f_.readline().strip() == LEITOR_VERSAO
+    except OSError:
+        v_ok = False
+    if standalone and (cfg.get('reler') or (os.path.isfile(LEITOR_LIDAS) and not v_ok)) and not cfg.get('retomar'):
+        try: os.remove(LEITOR_LIDAS)
+        except OSError: pass
+    if not os.path.isfile(LEITOR_LIDAS):
+        os.makedirs(core.DADOS, exist_ok=True)
+        with open(LEITOR_LIDAS, 'w', encoding='ascii') as f_: f_.write(LEITOR_VERSAO + '\n')
     lidas = carregar_set(LEITOR_LIDAS); lock = threading.Lock()
+    vv = dict(vocab=None, dele={}, t=0)
     tot = dict(lidas=0, meca=0, modelo=0)
     log('Reader: started on %d PC(s). It only reads and marks lines (Edit translations > Show > "Marked for review").' % len(urls))
 
@@ -1175,7 +1188,9 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
             meca = []
             for (n, uid, en, pt) in lote:
                 m_ = motivo_invalido(en, pt)
-                if m_ and not m_.startswith('unexpected length'): meca.append((n, uid, pt, motivo_idioma(m_, cfg['idioma'])))
+                if m_ and not m_.startswith('unexpected length'): meca.append((n, uid, pt, motivo_idioma(m_, cfg['idioma']))); continue
+                m2_ = motivo_texto(en, pt, vv['vocab'], vv['dele'], cfg['idioma']) if vv['vocab'] is not None else None
+                if m2_: meca.append((n, uid, pt, m2_))
             ids_meca = {(n, uid) for n, uid, _, _ in meca}
             resto = [x for x in lote if (x[0], x[1]) not in ids_meca]
             marcar = list(meca); n_mod = 0; caiu = False
@@ -1209,7 +1224,12 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
     ult_log = [time.time()]
     while not parar.is_set():
         feitos = carregar_feitos(); fila = []
-        nomes = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_') and categoria_de(n) in cfg['cats']] if os.path.isdir(pasta) else []
+        if vv['vocab'] is None or time.time() - vv['t'] > 600:      # vocabulario do que ja foi traduzido: acha palavras com erro de digitacao
+            try:
+                vv['vocab'] = vocab_traduzido(cfg); vv['dele'] = _delecoes(vv['vocab']); vv['t'] = time.time()
+            except Exception:
+                vv['vocab'] = vv['vocab'] if vv['vocab'] is not None else collections.Counter()
+        nomes = [n for n in sorted(os.listdir(pasta)) if n.lower().endswith('.txt') and not n.startswith('_') and (standalone or categoria_de(n) in cfg['cats'])] if os.path.isdir(pasta) else []
         for n in nomes:
             if len(fila) >= 600: break
             po_ = os.path.join(core.ORIG, n)
@@ -1233,14 +1253,35 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
                     time.sleep(1)
                 continue
             if time.time() - ult_log[0] > 60:
-                log('Reader: %d line(s) read, %d marked (%d by tags/placeholders, %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
+                log('Reader: %d line(s) read, %d marked (%d by checks (tags, spelling, garbage), %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
                 ult_log[0] = time.time()
             continue
         if standalone or (fim_ev is not None and fim_ev.is_set()): break
         for _ in range(30):                      # nada novo para ler: espera (a traducao continua gerando linhas)
             if parar.is_set() or (fim_ev is not None and fim_ev.is_set()): break
             time.sleep(1)
-    log('Reader: finished. %d line(s) read, %d marked (%d by tags/placeholders, %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
+    log('Reader: finished. %d line(s) read, %d marked (%d by checks (tags, spelling, garbage), %d by the model).' % (tot['lidas'], tot['meca'] + tot['modelo'], tot['meca'], tot['modelo']))
+
+
+_ING_PAL = {'the', 'and', 'you', 'your', 'with', 'this', 'that', 'are', 'from', 'have', 'not', 'what', 'they'}
+_RE_PAL_MIN = re.compile(r"[a-z]+")
+
+
+def motivo_texto(en, pt, vocab, dele, idioma):
+    """Erros de escrita achados SEM modelo (palavra com letra faltando, palavra repetida, trecho em ingles): motivo no idioma de destino, ou None."""
+    port = str(idioma).lower().startswith(('brazilian', 'portuguese'))
+    po_w = set(w.lower() for w in RE_PT.findall(en))
+    for w in dict.fromkeys(x.lower() for x in RE_PT.findall(pt)):
+        if vocab.get(w, 0) <= 1 and w in dele and w not in po_w:
+            return ('palavra com erro de digitacao: "%s" (parece "%s")' if port else 'typo: "%s" (looks like "%s")') % (w, dele[w])
+    m_ = re.search(r"(?<!\w)([^\W\d_]{3,})\s+\1(?!\w)", pt, flags=re.I | re.U)
+    if m_ and not re.search(r"(?<!\w)%s\s+%s(?!\w)" % ((re.escape(m_.group(1)),) * 2), en, flags=re.I | re.U) and m_.group(1).lower() not in ('that', 'had', 'bye', 'very'):
+        return ('palavra repetida: "%s %s"' if port else 'repeated word: "%s %s"') % (m_.group(1), m_.group(1))
+    if port:
+        ing = {w for w in _RE_PAL_MIN.findall(re.sub(r'<[^>]*>|\[[^\]]*\]', ' ', pt)) if w in _ING_PAL}
+        if len(ing) >= 2 and len(pt) < 400 and pt != en:
+            return ('trecho em ingles sem traduzir: "%s"' if port else 'English left untranslated: "%s"') % ' / '.join(sorted(ing)[:3])
+    return None
 
 
 def retraduzir_think(cfg, en, parar=None, think=True):
@@ -3467,7 +3508,9 @@ def gui():
                    gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
         if m == 'marked': cfg['think_rev'] = True
         if op.get('cats'): cfg['cats'] = list(op['cats'])
-        if m == 'reader': cfg['think_rev'] = False
+        if m == 'reader':
+            cfg['think_rev'] = False; cfg['reler'] = bool(op.get('reler'))
+            cfg['cats'] = sorted({categoria_de(n_) for n_ in os.listdir(cfg['pasta']) if n_.lower().endswith('.txt') and not n_.startswith('_')}) or list(cfg['cats'])      # le TODOS os arquivos
         if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
             messagebox.showinfo('Review', 'Think is checked, but no PC has Think turned on (checkbox next to Context).', parent=pai or root); return False
         if not cfg['cats']:
@@ -3528,7 +3571,7 @@ def gui():
     def revisar_():
         """Janela de opcoes da revisao (mesmo sistema da janela 'Repack game files')."""
         top = tk.Toplevel(root); top.title('Review'); top.transient(root); top.grab_set()
-        modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False)
+        modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False); reler_v = tk.BooleanVar(value=False)
         # ---- 1) o que fazer (um grupo por modo; a opcao extra de cada modo fica logo abaixo dele)
         fm = ttk.LabelFrame(top, text=' What to do '); fm.pack(fill='x', padx=12, pady=(10, 6))
         extras_ = {}
@@ -3543,7 +3586,8 @@ def gui():
         modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
         modo_('Marked lines only - lines you marked (log link or Editor): restored and redone WITH Think', 'marked')
-        modo_('Reader (test) - only reads the translations and marks odd lines (tags, wrong meaning...); changes nothing', 'reader')
+        modo_('Reader only - reads ALL files and marks odd lines (typos, garbled words like "doget", lost tags, wrong meaning); changes nothing', 'reader',
+              ('Read again lines the Reader already read (off = only new lines)', reler_v))
         ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
                   foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
         # ---- 2) opcoes gerais
@@ -3563,7 +3607,7 @@ def gui():
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():
             op = dict(modo=modo.get(), pular_falhas=bool(pular_f.get()), refazer_rev=bool(refazer_v.get()) and modo.get() == 'full',
-                      think_rev=bool(usar_think.get()), gloss_todas=modo.get() == 'fix' and bool(gl_todas.get()))
+                      think_rev=bool(usar_think.get()), gloss_todas=modo.get() == 'fix' and bool(gl_todas.get()), reler=modo.get() == 'reader' and bool(reler_v.get()))
             if lancar_review(op, top): top.destroy()
         ttk.Button(fb_, text='OK', command=ok_).pack(side='left', padx=8)
         ttk.Button(fb_, text='Cancel', command=top.destroy).pack(side='left', padx=8)
