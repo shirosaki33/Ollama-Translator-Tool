@@ -581,7 +581,7 @@ def aplicar_marcas(cfg, log=print):
     try: os.remove(MARCAS)
     except OSError: pass
     with open(MARCAS_ATIVAS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(uids)))
-    log('Marked lines: %d line(s) restored to the previous text; they are reviewed again now (with Think).' % tot)
+    log('Marked lines: %d line(s) restored to the previous text; they are reviewed again now.' % tot)
     return tot
 
 
@@ -1216,7 +1216,7 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
     urls = list(cfg.get('leitores') or [])
     if not urls and standalone: urls = list(cfg.get('urls') or [cfg['url']])
     if not urls: return
-    base = dict(cfg); base['think_rev'] = False; base['forcar_sem_think'] = True; base.pop('_pool', None)      # o Leitor nunca usa Think
+    base = dict(cfg); base['think_rev'] = bool(cfg.get('think_rev')); base['forcar_sem_think'] = not base['think_rev']; base.pop('_pool', None)      # Think so se a caixa estiver marcada
     pens0 = {u_: STATS.get(u_, {}).get('think', 0) for u_ in urls}; avisou = [False]
     base['glossario'] = carregar_glossario(cfg.get('idioma'))
     pasta = cfg['pasta']
@@ -3634,10 +3634,9 @@ def gui():
         cfg.update(pular_falhas=bool(op.get('pular_falhas')), refazer_rev=bool(op.get('refazer_rev')) and m == 'full',
                    consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list', badfix=m == 'badfix',
                    gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
-        if m in ('marked', 'badfix', 'fix'): cfg['think_rev'] = True
         if op.get('cats'): cfg['cats'] = list(op['cats'])
         if m == 'reader':
-            cfg['think_rev'] = False; cfg['reler'] = bool(op.get('reler'))
+            cfg['reler'] = bool(op.get('reler'))
             cfg['cats'] = sorted({categoria_de(n_) for n_ in os.listdir(cfg['pasta']) if n_.lower().endswith('.txt') and not n_.startswith('_')}) or list(cfg['cats'])      # le TODOS os arquivos
         if cfg['think_rev'] and not any((p or {}).get('think', 'off') != 'off' for p in cfg['perfis'].values()):
             messagebox.showinfo('Review', 'Think is checked, but no PC has Think turned on (checkbox next to Context).', parent=pai or root); return False
@@ -3709,29 +3708,27 @@ def gui():
                 w_ = ttk.Checkbutton(fm, text=sub[0], variable=sub[1]); w_.pack(anchor='w', padx=36); extras_[val] = w_
         modo_('Full review - the model re-reads every translation and polishes it', 'full',
               ('Redo: also review again lines already reviewed (e.g. after changing the model)', refazer_v))
-        modo_('Glossary fix - Think reads the whole sentence and fixes ONLY the glossary term; the rest stays', 'fix',
+        modo_('Glossary fix - reads the whole sentence and fixes ONLY the glossary term; the rest stays', 'fix',
               ('Also check EVERY line that uses a glossary term (slower; off = only lines the check flags)', gl_todas))
-        modo_('Fix bad words - Think reads the whole sentence and fixes ONLY the wrong word (list: Edit translations > Wrong words...)', 'badfix')
+        modo_('Fix bad words - reads the whole sentence and fixes ONLY the wrong word (list: Edit translations > Wrong words...)', 'badfix')
         modo_('Glossary check - only lists the lines that break the glossary (changes nothing)', 'list')
         modo_('Consistency - identical original texts get the same translation (no model, fast)', 'consist')
-        modo_('Marked lines only - lines you marked (log link or Editor): restored and redone WITH Think', 'marked')
+        modo_('Marked lines only - lines you marked (log link or Editor): restored and redone', 'marked')
         modo_('Reader only - reads ALL files and marks odd lines (typos, garbled words like "doget", lost tags, wrong meaning); changes nothing', 'reader',
               ('Read again lines the Reader already read (off = only new lines)', reler_v))
         ttk.Label(fm, text='Glossary modes use the glossary of the current "Translate to" language (list saved in dados\\glossario_erros.txt).',
                   foreground='#555').pack(anchor='w', padx=10, pady=(8, 6))
         # ---- 2) opcoes gerais
         fo = ttk.LabelFrame(top, text=' Options '); fo.pack(fill='x', padx=12, pady=6)
-        w_think = ttk.Checkbutton(fo, text="Use Think (each PC's Think level and model, next to its Context field) - slower, reasons about each line",
+        w_think = ttk.Checkbutton(fo, text="Use Think in the selected mode (each PC's Think level and model, next to its Context field) - slower, reasons about each line",
                                   variable=usar_think); w_think.pack(anchor='w', padx=10, pady=(6, 0))
         w_pular = ttk.Checkbutton(fo, text='Skip lines that already failed before (saves time; leave off to retry them)', variable=pular_f)
         w_pular.pack(anchor='w', padx=10, pady=(2, 8))
         def atualizar_(*_):
             m_ = modo.get()
             for val, w in extras_.items(): w.state(['!disabled'] if m_ == val else ['disabled'])
-            w_think.state(['!disabled'] if m_ in ('full',) else ['disabled'])
-            if m_ == 'reader': usar_think.set(False)
+            w_think.state(['disabled'] if m_ == 'list' else ['!disabled'])        # Think: opcional em todos os modos (menos o que so lista)
             w_pular.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
-            if m_ in ('marked', 'badfix', 'fix'): usar_think.set(True)
         modo.trace_add('write', atualizar_); atualizar_()
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
         def ok_():
