@@ -405,8 +405,66 @@ RE_LIXO = re.compile(r'(?i)\b(?:do|de)get\w*\b')      # palavras inventadas pelo
 RE_COD = re.compile(r'\b[A-Za-z]+(?:_[A-Za-z0-9]+)+\b')      # texto de codigo no lugar da traducao (ex.: get_item_name(...))
 
 
+PE_SEMENTE = {'brazilian': ('# Wrong words: words the model invents or misspells. One per line; the Reader marks, and translation/review refuse, any line that\n'
+                            '# uses one (unless the original has it too). A trailing * means "any word starting with this". Optional: word = what it should be.\n'
+                            'doget*\ndeget*\niso = isso\n')}
+_PE = dict(cam=None, mt=None, rx=None, sug={})
+
+
+def arq_palavras_erradas(idioma=None):
+    nome = re.sub(r'[^A-Za-z0-9 _.-]+', '', idioma or IDIOMA_ATUAL[0]).strip() or 'default'
+    return os.path.join(GLOSS_DIR, 'wrong words', nome + '.txt')
+
+
+def palavras_erradas(idioma=None):
+    """-> (regex ou None, {palavra: sugestao}) da lista de palavras erradas do idioma (recarrega quando o arquivo muda)."""
+    cam = arq_palavras_erradas(idioma)
+    if not os.path.isfile(cam):
+        sem = PE_SEMENTE['brazilian'] if str(idioma or IDIOMA_ATUAL[0]).lower().startswith(('brazilian', 'portuguese')) else None
+        if sem:
+            try:
+                os.makedirs(os.path.dirname(cam), exist_ok=True)
+                with open(cam, 'w', encoding='utf-8', newline='\n') as f: f.write(sem)
+            except OSError:
+                pass
+    try: mt = os.path.getmtime(cam)
+    except OSError: mt = None
+    if _PE['cam'] == cam and _PE['mt'] == mt: return _PE['rx'], _PE['sug']
+    pad, sug = [], {}
+    if mt is not None:
+        try:
+            with open(cam, 'r', encoding='utf-8-sig') as f:
+                for ln in f:
+                    ln = ln.strip()
+                    if not ln or ln.startswith('#'): continue
+                    w, _, sg = ln.partition('=')
+                    w = w.strip().lower()
+                    if not w: continue
+                    pre = w.endswith('*'); w = w.rstrip('*')
+                    if not w: continue
+                    pad.append(re.escape(w) + (r'\w*' if pre else ''))
+                    sug[w] = sg.strip()
+        except OSError:
+            pass
+    rx = re.compile(r'(?<!\w)(?:' + '|'.join(pad) + r')(?!\w)', re.I | re.U) if pad else None
+    _PE.update(cam=cam, mt=mt, rx=rx, sug=sug)
+    return rx, sug
+
+
+def palavra_errada(orig, nova, idioma=None):
+    """-> (palavra, sugestao) se a traducao usa uma palavra da lista de palavras erradas que o original nao tem; senao None."""
+    rx, sug = palavras_erradas(idioma)
+    if not rx: return None
+    achou = {m.group(0).lower() for m in rx.finditer(nova)} - {m.group(0).lower() for m in rx.finditer(orig)}
+    if not achou: return None
+    w = sorted(achou)[0]
+    sg = next((v for k, v in sug.items() if v and (w == k or w.startswith(k))), '')
+    return w, sg
+
+
 def eh_lixo(orig, nova):
     """Motivo (str) se a traducao tem palavra inventada ("doget") ou texto de codigo que nao estava no original; senao None."""
+    if palavra_errada(orig, nova): return 'garbled word made up by the model (e.g. "doget")'
     if nova.startswith('TAB') and not orig.upper().startswith('TAB'): return 'the model copied the separator ("TAB") into the text'
     if RE_LIXO.search(nova) and not RE_LIXO.search(orig): return 'garbled word made up by the model (e.g. "doget")'
     if len(RE_COD.findall(nova)) > len(RE_COD.findall(orig)): return 'code-like text (e.g. get_item_name(...)) instead of a translation'
@@ -612,7 +670,7 @@ def reenfileirar_lixo(cfg, log):
         orig = None
         for l in ler_arquivo(os.path.join(pasta, n)):
             if l[0] != 'U' or l[1] not in feitos: continue
-            sus = RE_LIXO.search(l[2]) or RE_COD.search(l[2]) or l[2].startswith('TAB')
+            sus = RE_LIXO.search(l[2]) or RE_COD.search(l[2]) or l[2].startswith('TAB') or palavras_erradas(cfg.get('idioma'))[0] and palavras_erradas(cfg.get('idioma'))[0].search(l[2])
             dig = [w for w in set(x.lower() for x in RE_PT.findall(l[2])) if vocab.get(w, 0) <= 2 and w in dele]
             if sus or dig:
                 if orig is None:
@@ -1187,6 +1245,10 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
                 lote = [fila.pop() for _ in range(min(tam, len(fila)))]
             meca = []
             for (n, uid, en, pt) in lote:
+                pe_ = palavra_errada(en, pt, cfg['idioma'])
+                if pe_:
+                    port_ = str(cfg['idioma']).lower().startswith(('brazilian', 'portuguese'))
+                    meca.append((n, uid, pt, ('palavra da lista de erradas: "%s"%s' if port_ else 'word from the wrong-words list: "%s"%s') % (pe_[0], (' (certo: %s)' if port_ else ' (should be: %s)') % pe_[1] if pe_[1] else ''))); continue
                 m_ = motivo_invalido(en, pt)
                 if m_ and not m_.startswith('unexpected length'): meca.append((n, uid, pt, motivo_idioma(m_, cfg['idioma']))); continue
                 m2_ = motivo_texto(en, pt, vv['vocab'], vv['dele'], cfg['idioma']) if vv['vocab'] is not None else None
@@ -1194,6 +1256,7 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
             ids_meca = {(n, uid) for n, uid, _, _ in meca}
             resto = [x for x in lote if (x[0], x[1]) not in ids_meca]
             marcar = list(meca); n_mod = 0; caiu = False
+            res = None
             if resto:
                 try:
                     res = ler_um(u, resto)
@@ -1237,7 +1300,7 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
             try:
                 orig = {l[1]: l[2] for l in ler_arquivo(po_) if l[0] == 'U'}
                 for l in ler_arquivo(os.path.join(pasta, n)):
-                    if l[0] == 'U' and l[1] in feitos and l[1] not in lidas and l[2] != orig.get(l[1], l[2]) and orig.get(l[1]):
+                    if l[0] == 'U' and (l[1] in feitos or palavra_errada(orig.get(l[1], ''), l[2], cfg['idioma'])) and l[1] not in lidas and l[2] != orig.get(l[1], l[2]) and orig.get(l[1]):
                         fila.append((n, l[1], orig[l[1]], l[2]))
             except OSError:
                 continue

@@ -91,6 +91,7 @@ class Editor:
         ttk.Button(f3, text='Save page (Ctrl+S)', command=self.salvar).pack(side='left', padx=14)
         ttk.Button(f3, text='Edit glossary...', command=self.editar_glossario).pack(side='left', padx=4)
         ttk.Button(f3, text='Clear marked', command=self.limpar_marcadas).pack(side='left', padx=4)
+        ttk.Button(f3, text='Wrong words...', command=self.editar_erradas).pack(side='left', padx=4)
         if self.db:
             ttk.Checkbutton(f3, text='Show database suggestion', variable=self.v_db, command=self.recarregar).pack(side='left', padx=4)
             ttk.Button(f3, text='Fill untranslated from database...', command=self.preencher_banco).pack(side='left', padx=4)
@@ -542,6 +543,34 @@ def _editar_glossario(self):
 
 
 Editor.editar_glossario = _editar_glossario
+
+
+def _editar_erradas(self):
+    """Lista de palavras erradas do idioma de destino: o Reader marca e a traducao/Review recusam linhas que usam alguma."""
+    ol = self.ol
+    ol.palavras_erradas()                       # cria o arquivo com as palavras iniciais, se for portugues e ainda nao existe
+    cam = ol.arq_palavras_erradas()
+    top = tk.Toplevel(self.root); top.title('Wrong words - ' + ol.IDIOMA_ATUAL[0]); top.geometry('640x460'); top.transient(self.root)
+    ttk.Label(top, text='Words the model invents or misspells (one per line). Lines using one are marked by the Reader and refused by translation/review.\n'
+                        'word*  = any word starting with it.   word = right form  (optional, only shown in the reason).   # = comment.\nFile: %s' % cam,
+              justify='left').pack(anchor='w', padx=8, pady=6)
+    fr = ttk.Frame(top); fr.pack(fill='both', expand=True, padx=8)
+    txt = tk.Text(fr, wrap='none', undo=True); sb = ttk.Scrollbar(fr, command=txt.yview); txt.configure(yscrollcommand=sb.set)
+    sb.pack(side='right', fill='y'); txt.pack(side='left', fill='both', expand=True)
+    try:
+        with open(cam, 'r', encoding='utf-8-sig') as f: txt.insert('1.0', f.read())
+    except OSError:
+        pass
+    def salvar_():
+        os.makedirs(os.path.dirname(cam), exist_ok=True)
+        with open(cam, 'w', encoding='utf-8', newline='\n') as f: f.write(txt.get('1.0', 'end-1c').rstrip('\n') + '\n')
+        self.log('Wrong words saved: %s' % cam); top.destroy()
+    fb = ttk.Frame(top); fb.pack(pady=8)
+    ttk.Button(fb, text='Save', command=salvar_).pack(side='left', padx=6)
+    ttk.Button(fb, text='Cancel', command=top.destroy).pack(side='left', padx=6)
+
+
+Editor.editar_erradas = _editar_erradas
 
 
 def _editar_auto(self):
