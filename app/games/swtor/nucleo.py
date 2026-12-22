@@ -1081,7 +1081,8 @@ def importar_zip(caminho, log=print, prog=lambda x: None):
         os.makedirs(DADOS, exist_ok=True)
         with open(os.path.join(DADOS, 'ollama_feitos.txt'), 'w', encoding='ascii') as f:
             f.write(''.join('%d\n' % u for u in sorted(trad)))
-        for nm in ('ollama_revisados.txt', 'ollama_falhas.txt'):
+        for nm in ('ollama_revisados.txt', 'ollama_falhas.txt', 'revisao_marcadas.txt', 'revisao_marcadas_motivos.txt', 'revisao_marcadas_ativas.txt',
+                   'leitor_lidas.txt', 'revisao_pausa.json'):          # marcas e leituras eram da traducao anterior
             p_ = os.path.join(DADOS, nm)
             if os.path.isfile(p_): os.remove(p_)
     finally:

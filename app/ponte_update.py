@@ -145,6 +145,32 @@ def comparar(log=print, prog=lambda x: None):
                 _nt=nt, _ncat=ncat, _ntab=ntab, _memoria=memoria, _en=en, _pt=pt, _man=man, _sha=sha, _tor=tor, _nome=nome)
 
 
+def _remapear_listas(en, uid_novo, arq_de):
+    """Os codigos U mudam a cada versao do jogo: passa para os novos tambem as listas auxiliares (editadas por voce, lidas pelo
+    Leitor, marcadas ...). Sem isso apontariam para OUTRAS frases. O que so vale para uma tarefa em andamento e apagado
+    (a pasta dados inteira ja foi copiada para _versao_anterior)."""
+    novo = lambda u: uid_novo.get(en[u]) if u in en else None
+    cam = lambda n: os.path.join(core.DADOS, n)
+    for n in ('editados_manual.txt', 'banco_importados.txt', 'leitor_lidas.txt', 'ollama_revisao_falhas.txt', 'ollama_digitacao_refeitos.txt'):
+        if not os.path.isfile(cam(n)): continue
+        with open(cam(n), 'r', encoding='ascii', errors='ignore') as f: cab = f.readline().strip()
+        us = sorted({x for x in map(novo, _set(cam(n))) if x is not None})
+        with open(cam(n), 'w', encoding='ascii') as f:
+            f.write((cab + '\n' if cab.startswith('#') else '') + ''.join('%d\n' % u for u in us))
+    for n in ('revisao_marcadas.txt', 'revisao_marcadas_motivos.txt'):
+        if not os.path.isfile(cam(n)): continue
+        out = []
+        with open(cam(n), 'r', encoding='utf-8', errors='replace') as f:
+            for l in f.read().split('\n'):
+                p = l.split('\t', 2)
+                u = novo(int(p[1])) if len(p) == 3 and p[1].isdigit() else None
+                if u is not None and u in arq_de: out.append('%s\t%d\t%s\n' % (arq_de[u], u, p[2]))
+        with open(cam(n), 'w', encoding='utf-8', newline='\n') as f: f.write(''.join(out))
+    for n in ('revisao_marcadas_ativas.txt', 'ollama_gloss_feitos.txt', 'ollama_refazer_feitos.txt', 'ollama_falhas.txt'):
+        try: os.remove(cam(n))
+        except OSError: pass
+
+
 def aplicar(log=print, prog=lambda x: None):
     r = comparar(log, lambda x: prog(x * 0.3))
     nt, ncat, ntab, memoria, en, man = r['_nt'], r['_ncat'], r['_ntab'], r['_memoria'], r['_en'], r['_man']
@@ -166,7 +192,8 @@ def aplicar(log=print, prog=lambda x: None):
     # 3) feitos/revisados remapeados para os novos codigos
     uid_novo = {t: u for u, t in enumerate(nt)}
     f_old, r_old = _set(FEITOS), _set(REVISADOS)
-    f_new = sorted({uid_novo[en[u]] for u in f_old if u in en and en[u] in uid_novo and en[u] in memoria})
+    pt_ = r['_pt']           # nome mantido igual ao ingles e ja feito tambem continua feito (nao volta para a fila)
+    f_new = sorted({uid_novo[en[u]] for u in f_old if u in en and en[u] in uid_novo and (en[u] in memoria or pt_.get(u) == en[u])})
     r_new = sorted({uid_novo[en[u]] for u in r_old if u in en and en[u] in uid_novo and en[u] in memoria})
     # 4) escreve texto_original novo
     modo_um = os.path.isfile(os.path.join(core.ORIG, 'todos_os_textos.txt'))
@@ -205,6 +232,7 @@ def aplicar(log=print, prog=lambda x: None):
     core._salvar_estado(st)
     for caminho, lista in ((FEITOS, f_new), (REVISADOS, r_new)):
         with open(caminho, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % u for u in lista))
+    _remapear_listas(en, uid_novo, {u: nm for nm, grupo in arquivos for u in grupo})
     prog(1.0)
     log('Update applied. Translations kept: %d | translated files rebuilt: %d | new to translate: %d'
         % (r['mantidas'], copiados, r['novos']))

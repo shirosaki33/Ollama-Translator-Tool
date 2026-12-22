@@ -385,6 +385,14 @@ def interpretar(resp, n):
 _FIM = '.!?\u2026"\'\u201d\u2019)]>'
 
 
+def similaridade(a, b):
+    """0..1. autojunk=False: sem isso o difflib ignora as letras comuns em textos de 200+ caracteres e uma frase longa
+    com poucas palavras trocadas parece 'reescrita'. Textos enormes sao comparados por palavras (por letra seria lento)."""
+    import difflib
+    if max(len(a), len(b)) > 2000: a, b = re.findall(r'\w+|\W', a), re.findall(r'\w+|\W', b)
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
 def cortada(ref, nova):
     """True se 'ref' termina em pontuacao final e 'nova' nao (a frase foi cortada no meio)."""
     a, b = ref.rstrip(), nova.rstrip()
@@ -408,7 +416,7 @@ RE_COD = re.compile(r'\b[A-Za-z]+(?:_[A-Za-z0-9]+)+\b')      # texto de codigo n
 PE_SEMENTE = {'brazilian': ('# Wrong words: words the model invents or misspells. One per line; the Reader marks, and translation/review refuse, any line that\n'
                             '# uses one (unless the original has it too). A trailing * means "any word starting with this". Optional: word = what it should be.\n'
                             'doget*\ndeget*\niso = isso\n')}
-_PE = dict(cam=None, mt=None, rx=None, sug={})
+_PE = dict(cam=None, mt=None, rx=None, sug={}, t=0.0)
 
 
 def arq_palavras_erradas(idioma=None):
@@ -419,6 +427,7 @@ def arq_palavras_erradas(idioma=None):
 def palavras_erradas(idioma=None):
     """-> (regex ou None, {palavra: sugestao}) da lista de palavras erradas do idioma (recarrega quando o arquivo muda)."""
     cam = arq_palavras_erradas(idioma)
+    if _PE['cam'] == cam and 0 <= time.time() - _PE['t'] < 1.0: return _PE['rx'], _PE['sug']      # chamada por linha: olha o disco no maximo 1x por segundo
     if not os.path.isfile(cam):
         sem = PE_SEMENTE['brazilian'] if str(idioma or IDIOMA_ATUAL[0]).lower().startswith(('brazilian', 'portuguese')) else None
         if sem:
@@ -429,7 +438,8 @@ def palavras_erradas(idioma=None):
                 pass
     try: mt = os.path.getmtime(cam)
     except OSError: mt = None
-    if _PE['cam'] == cam and _PE['mt'] == mt: return _PE['rx'], _PE['sug']
+    if _PE['cam'] == cam and _PE['mt'] == mt:
+        _PE['t'] = time.time(); return _PE['rx'], _PE['sug']
     pad, sug = [], {}
     if mt is not None:
         try:
@@ -447,7 +457,7 @@ def palavras_erradas(idioma=None):
         except OSError:
             pass
     rx = re.compile(r'(?<!\w)(?:' + '|'.join(pad) + r')(?!\w)', re.I | re.U) if pad else None
-    _PE.update(cam=cam, mt=mt, rx=rx, sug=sug)
+    _PE.update(cam=cam, mt=mt, rx=rx, sug=sug, t=time.time())
     return rx, sug
 
 
@@ -547,6 +557,13 @@ def gravar_marcas(d):
                 except OSError: pass
             return
         os.makedirs(core.DADOS, exist_ok=True)
+        mot = ler_motivos_marcas()                 # motivo de linha desmarcada nao pode valer para uma marca futura
+        if any(k not in d for k in mot):
+            def grava_mot():
+                with open(MARCAS_MOTIVOS + '.tmp', 'w', encoding='utf-8', newline='\n') as f:
+                    f.write(''.join('%s\t%d\t%s\n' % (n, u, t) for (n, u), t in sorted(mot.items()) if (n, u) in d))
+                os.replace(MARCAS_MOTIVOS + '.tmp', MARCAS_MOTIVOS)
+            _com_tentativas(grava_mot)
         tmp = MARCAS + '.tmp'
         def grava():
             with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
@@ -557,15 +574,10 @@ def gravar_marcas(d):
 
 def aplicar_marcas(cfg, log=print):
     """Linhas marcadas pelo usuario: volta ao texto de antes e tira de 'revisadas' para o proximo Review pegar de novo."""
-    if not os.path.isfile(MARCAS): return 0
-    por = {}
-    try:
-        with open(MARCAS, 'r', encoding='utf-8') as f:
-            for l in f.read().split('\n'):
-                p_ = l.split('\t', 2)
-                if len(p_) == 3 and p_[1].isdigit(): por.setdefault(p_[0], {})[int(p_[1])] = p_[2]
-    except OSError:
-        return 0
+    marcas = ler_marcas(); motivos = ler_motivos_marcas(); por = {}
+    for (n, u), t in marcas.items():
+        if categoria_de(n) in cfg['cats']: por.setdefault(n, {})[u] = t        # partes nao selecionadas continuam marcadas
+    if not por: return 0
     tot = 0; uids = set()
     for n, d in por.items():
         cam = os.path.join(cfg['pasta'], n)
@@ -573,16 +585,39 @@ def aplicar_marcas(cfg, log=print):
         linhas = ler_arquivo(cam); mud = False
         for i, l in enumerate(linhas):
             if l[0] == 'U' and l[1] in d:
-                linhas[i] = ('U', l[1], d[l[1]]); uids.add(l[1]); tot += 1; mud = True
+                uids.add(l[1])
+                # marca do Leitor guarda o texto COM o erro: se a linha ja foi corrigida depois, nao volta ao texto ruim
+                if (n, l[1]) in motivos or l[2] == d[l[1]]: continue
+                linhas[i] = ('U', l[1], d[l[1]]); tot += 1; mud = True
         if mud: gravar_arquivo(cam, linhas)
     if uids:
         feitos_ = [x for x in carregar_set(REVISADOS) if x not in uids]
         with open(REVISADOS, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(feitos_)))
-    try: os.remove(MARCAS)
-    except OSError: pass
     with open(MARCAS_ATIVAS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(uids)))
-    log('Marked lines: %d line(s) restored to the previous text; they are reviewed again now.' % tot)
-    return tot
+    with _MARCAS_IO: gravar_marcas({k: v for k, v in ler_marcas().items() if k not in marcas or k[0] not in por})
+    log('Marked lines: %d line(s) are reviewed again now (%d of them restored to the previous text first).' % (len(uids), tot))
+    return len(uids)
+
+
+def desmarcar_corrigidas(pasta, idioma, log=print):
+    """Tira a marca que o Leitor pos por palavra errada quando a linha ja nao usa nenhuma palavra da lista."""
+    with _MARCAS_IO:
+        m = ler_marcas(); mot = ler_motivos_marcas(); por = {}
+        for (n, u) in m:
+            w = mot.get((n, u), '')
+            if 'lista de erradas' in w or 'wrong-words list' in w: por.setdefault(n, set()).add(u)
+        tirar = set()
+        for n, us in por.items():
+            try:
+                orig = {l[1]: l[2] for l in ler_arquivo(os.path.join(core.ORIG, n)) if l[0] == 'U'}
+                tirar |= {(n, l[1]) for l in ler_arquivo(os.path.join(pasta, n))
+                          if l[0] == 'U' and l[1] in us and not palavra_errada(orig.get(l[1], ''), l[2], idioma)}
+            except OSError:
+                continue
+        if tirar:
+            gravar_marcas({k: v for k, v in m.items() if k not in tirar})
+            log('%d line(s) fixed: their "Marked for review" mark was removed.' % len(tirar))
+    return len(tirar)
 
 
 # Arquivos de traducao em uso pela traducao/Review: o Editor nao deixa editar esses ate a tarefa terminar ou ser pausada
@@ -657,31 +692,50 @@ def erro_digitacao(antes, depois, vocab):
     return any(difflib.SequenceMatcher(None, w, r).ratio() >= 0.75 for w in novos for r in perdidos)
 
 
-def reenfileirar_lixo(cfg, log):
-    """Acha traducoes ja gravadas com palavras inventadas (RE_LIXO) nas categorias escolhidas e as devolve para a fila
-    (tira de ollama_feitos / ollama_revisados): a traducao as refaz. -> quantidade."""
+LIXO_REFEITOS = os.path.join(core.DADOS, 'ollama_digitacao_refeitos.txt')      # suspeitas de digitacao ja refeitas uma vez (nao refaz para sempre)
+
+
+def reenfileirar_lixo(cfg, log, refazer=True):
+    """Acha traducoes ja gravadas com palavras inventadas (RE_LIXO) nas categorias escolhidas. refazer=True (Start): a linha
+    volta ao texto original e sai de feitos/revisados, e assim conta como pendente. refazer=False (Review): so avisa.
+    Tambem devolve ao progresso linhas traduzidas que tinham ficado fora dele (nem traducao nem Review as pegavam).
+    O que o usuario editou a mao nunca e refeito. -> quantidade de linhas com lixo."""
     pasta = cfg['pasta']
     if not os.path.isdir(pasta): return 0
-    feitos = carregar_feitos(); ruins = set(); erros_dig = 0
+    feitos = carregar_feitos(); ruins = set(); perdidas = set(); dig_ = set()
+    manuais = carregar_set(os.path.join(core.DADOS, 'editados_manual.txt')); ja_dig = carregar_set(LIXO_REFEITOS)
     vocab = cfg.get('vocab') or vocab_traduzido(cfg); cfg['vocab'] = vocab
     dele = _delecoes(vocab)
     for n in sorted(os.listdir(pasta)):
         if not n.lower().endswith('.txt') or n.startswith('_') or categoria_de(n) not in cfg['cats']: continue
-        orig = None
-        for l in ler_arquivo(os.path.join(pasta, n)):
-            if l[0] != 'U' or l[1] not in feitos: continue
+        po_ = os.path.join(core.ORIG, n)
+        orig = {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'} if os.path.isfile(po_) else {}
+        linhas = ler_arquivo(os.path.join(pasta, n)); volta = set()
+        for l in linhas:
+            if l[0] != 'U' or l[1] in manuais or l[2] == orig.get(l[1], l[2]): continue
+            if l[1] not in feitos: perdidas.add(l[1])
             sus = RE_LIXO.search(l[2]) or RE_COD.search(l[2]) or l[2].startswith('TAB') or palavras_erradas(cfg.get('idioma'))[0] and palavras_erradas(cfg.get('idioma'))[0].search(l[2])
             dig = [w for w in set(x.lower() for x in RE_PT.findall(l[2])) if vocab.get(w, 0) <= 2 and w in dele]
             if sus or dig:
-                if orig is None:
-                    po_ = os.path.join(core.ORIG, n)
-                    orig = {x[1]: x[2] for x in ler_arquivo(po_) if x[0] == 'U'} if os.path.isfile(po_) else {}
-                o_ = orig.get(l[1], '')
-                if sus and eh_lixo(o_, l[2]): ruins.add(l[1])
-                elif dig:
+                o_ = orig[l[1]]
+                if sus and eh_lixo(o_, l[2]): volta.add(l[1])
+                elif dig and refazer and l[1] not in ja_dig:
                     po_w = set(x.lower() for x in RE_PT.findall(o_))
-                    if any(w not in po_w for w in dig): ruins.add(l[1]); erros_dig += 1
+                    if any(w not in po_w for w in dig): volta.add(l[1]); dig_.add(l[1])
+        if volta and refazer:
+            gravar_arquivo(os.path.join(pasta, n), [('U', l[1], orig[l[1]]) if l[0] == 'U' and l[1] in volta else l for l in linhas])
+        ruins |= volta
+    perdidas -= ruins if refazer else set()
+    if perdidas:
+        os.makedirs(core.DADOS, exist_ok=True)
+        with open(FEITOS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(perdidas)))
+        log('%d translated line(s) were missing from the progress list (neither the translation nor the review saw them): recovered.' % len(perdidas))
     if not ruins: return 0
+    if not refazer:
+        log('%d line(s) have made-up words, code-like text or a copied "TAB". Use Review > Fix bad words, or Start / Continue to translate them again.' % len(ruins))
+        return len(ruins)
+    if dig_:
+        with open(LIXO_REFEITOS, 'a', encoding='ascii') as f: f.write(''.join('%d\n' % x for x in sorted(dig_)))
     for arq in (FEITOS, REVISADOS):
         if not os.path.isfile(arq): continue
         manter = [x for x in carregar_set(arq) if x not in ruins]
@@ -1093,7 +1147,7 @@ def _rev_core(cfg, itens, ok, parar):
     def _prob(it):
         if gfx:
             vs = violacoes_linha(cfg['_regras_g'], it[2], ok[it[0]])
-            return ''.join('\nPROBLEM: the term "%s" must be translated as "%s", but the translation does not use it' % (t, ' / '.join(_formas_glossario(v))) for t, v in vs[:3])
+            return ''.join('\nPROBLEM: the term "%s" must be translated as "%s", but the translation does not use it' % (t, ' / '.join(_formas_glossario(v, t))) for t, v in vs[:3])
         pe = palavra_errada(it[2], ok[it[0]], cfg.get('idioma')) if bad else None
         return ('\nPROBLEM: the word "%s" is wrong%s' % (pe[0], (' (it should be: %s)' % pe[1]) if pe[1] else '')) if pe else ''
     blocos = '\n'.join('%d\nORIGINAL: %s\nTRANSLATION: %s%s' % (n, it[2], ok[it[0]], _prob(it)) for n, it in sel)
@@ -1113,11 +1167,9 @@ def _rev_core(cfg, itens, ok, parar):
             if bad and palavra_errada(it[2], res[n], cfg.get('idioma')): continue          # ainda com palavra errada: descarta
             if gfx and violacoes_linha(cfg['_regras_g'], it[2], ok[it[0]]) and violacoes_linha(cfg['_regras_g'], it[2], res[n]): continue          # ainda quebra o glossario: descarta
             if cfg.get('gloss_fix') or bad:    # so troca de termo: se mudou demais, o modelo reescreveu a frase -> descarta
-                import difflib
-                if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.6: continue
+                if similaridade(ok[it[0]], res[n]) < 0.6: continue
             elif ok[it[0]] != it[2] and not cfg.get('marcadas'):    # revisao normal: e polimento, nao reescrita. Mudou demais uma frase que ja estava traduzida -> descarta
-                import difflib
-                if difflib.SequenceMatcher(None, ok[it[0]], res[n]).ratio() < 0.75: continue
+                if similaridade(ok[it[0]], res[n]) < 0.75: continue
             novo[it[0]] = res[n]
     return novo, True
 
@@ -1242,12 +1294,13 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
         r = _chat_seguro(cu, SYSTEM_LEITOR % (cfg.get('origem', 'English'), cfg['idioma'], cfg['idioma'], cfg['idioma']), user, parar)
         if r is None: return None
         r = limpar_resposta(r)
-        if re.fullmatch(r'\W*OK\W*', r.strip(), flags=re.I): return []
-        out = {}
+        if re.fullmatch(r'\W*OK\W*', r.strip(), flags=re.I): return {}
+        out = {}; certo = False
         for ln in r.split('\n'):
             m_ = re.match(r'^\W*(\d+)\s*[:.)\-\u2013]\s*(.*)$', ln.strip())
+            if m_ and re.fullmatch(r'\W*(?:ok|okay|correct[oa]?|cert[oa]|fine|sem erros?|no (?:issues?|problems?))\W*', m_.group(2), flags=re.I): certo = True; continue
             if m_ and 1 <= int(m_.group(1)) <= len(lote): out.setdefault(int(m_.group(1)), m_.group(2).strip())
-        if not out:         # respondeu so com numeros
+        if not out and not certo and re.fullmatch(r'[\d\s,;.]+', r):         # respondeu so com numeros
             for x in re.findall(r'\d+', r):
                 if 1 <= int(x) <= len(lote): out.setdefault(int(x), '')
         return out
@@ -1310,6 +1363,7 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
             if caiu: return
 
     ult_log = [time.time()]
+    prontos = {}          # avulso: {arquivo: mtime} dos ja lidos por inteiro (nao reabre todos os arquivos a cada 600 linhas)
     while not parar.is_set():
         feitos = carregar_feitos(); fila = []
         if vv['vocab'] is None or time.time() - vv['t'] > 600:      # vocabulario do que ja foi traduzido: acha palavras com erro de digitacao
@@ -1323,10 +1377,13 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
             po_ = os.path.join(core.ORIG, n)
             if not os.path.isfile(po_): continue
             try:
+                mt_ = os.path.getmtime(os.path.join(pasta, n)); antes_n = len(fila)
+                if standalone and prontos.get(n) == mt_: continue
                 orig = {l[1]: l[2] for l in ler_arquivo(po_) if l[0] == 'U'}
                 for l in ler_arquivo(os.path.join(pasta, n)):
                     if l[0] == 'U' and (l[1] in feitos or palavra_errada(orig.get(l[1], ''), l[2], cfg['idioma'])) and l[1] not in lidas and l[2] != orig.get(l[1], l[2]) and orig.get(l[1]):
                         fila.append((n, l[1], orig[l[1]], l[2]))
+                if len(fila) == antes_n: prontos[n] = mt_
             except OSError:
                 continue
         if fila:
@@ -1340,7 +1397,7 @@ def leitor_rodar(cfg, log=print, parar=None, fim_ev=None, standalone=False):
                     if parar.is_set() or (fim_ev is not None and fim_ev.is_set()): break
                     time.sleep(1)
                 continue
-            if not avisou[0]:
+            if not avisou[0] and not base['think_rev']:
                 gastos = {u_: STATS.get(u_, {}).get('think', 0) - pens0[u_] for u_ in urls}
                 if any(v_ > 0 for v_ in gastos.values()):
                     avisou[0] = True
@@ -1869,15 +1926,20 @@ def corrigir_falhas(cfg, log, parar, prog=lambda f, m: None):
 GLOSS_ERROS = os.path.join(core.DADOS, 'glossario_erros.txt')
 
 
-def _formas_glossario(valor):
+def _formas_glossario(valor, termo=''):
     """Formas aceitas de uma entrada do glossario: tira comentarios depois de ':' e '(...)', separa por ' ou ', '/' e ','."""
     v = re.sub(r'\([^)]*\)', ' ', valor.split(':', 1)[0])
-    fs = [x.strip() for x in re.split(r'\s+ou\s+|/|,', v) if x.strip()]
-    return fs or [valor.strip()]
+    fs = []
+    for x in re.split(r'\s+ou\s+|/|,', v):
+        x = x.strip()
+        if not x: continue
+        if len(x.split()) > max(4, 2 * len(termo.split())): break         # frase longa = explicacao, nao uma forma; dali em diante e tudo nota
+        fs.append(x)
+    return fs or [termo.strip() or valor.strip()]          # so explicacao (ex.: 'nao alterar a escrita'): vale o proprio termo
 
 
 def regras_glossario(glossario):
-    return [(t, v, re.compile(r'(?<!\w)' + re.escape(t) + r'(?!\w)'), [f.lower() for f in _formas_glossario(v)]) for t, v in glossario]
+    return [(t, v, re.compile(r'(?<!\w)' + re.escape(t) + r'(?!\w)'), [f.lower() for f in _formas_glossario(v, t)]) for t, v in glossario]
 
 
 def violacoes_linha(regras, en, pt):
@@ -1892,7 +1954,7 @@ def violacoes_glossario(pasta, nomes, glossario, log=print, cfg=None):
     regras = []
     excl = {a.lower() for a, _ in glossario}
     for termo, valor in glossario:
-        regras.append((termo, valor, re.compile(r'(?<!\w)' + re.escape(termo) + r'(?!\w)'), [f.lower() for f in _formas_glossario(valor)]))
+        regras.append((termo, valor, re.compile(r'(?<!\w)' + re.escape(termo) + r'(?!\w)'), [f.lower() for f in _formas_glossario(valor, termo)]))
     out = []
     for n in nomes:
         po = os.path.join(core.ORIG, n)
@@ -1904,7 +1966,7 @@ def violacoes_glossario(pasta, nomes, glossario, log=print, cfg=None):
             tl = l[2].lower()
             for termo, valor, rx, formas in regras:
                 if rx.search(en) and not any(f in tl for f in formas):
-                    out.append((n, l[1], termo, ' / '.join(_formas_glossario(valor)), en, l[2]))
+                    out.append((n, l[1], termo, ' / '.join(_formas_glossario(valor, termo)), en, l[2]))
             if cfg and cfg.get('auto'):          # glossario automatico: mesma checagem
                 for o, t in termos_auto(cfg, en, excl):
                     if o in en and t.lower() not in tl:
@@ -2049,8 +2111,11 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         cfg['auto_gloss'] = True
         cfg['auto'] = construir_glossario_auto(cfg, log)
     if gfix: cfg['vocab'] = vocab_traduzido(cfg)
-    n_lixo = 0 if (gfix or marc) else reenfileirar_lixo(cfg, log)
-    if n_lixo: log('Click Start / Continue to translate them again; the review skips them until then.')
+    if not gfix and not marc: reenfileirar_lixo(cfg, log, refazer=False)
+    if cfg.get('vocab'):        # as formas do glossario sao certas mesmo que ainda aparecam pouco: nao contam como erro de digitacao
+        cfg['vocab'] = collections.Counter(cfg['vocab'])
+        for _t, v_ in cfg['glossario']:
+            for w_ in RE_PT.findall(' '.join(_formas_glossario(v_, _t)).lower()): cfg['vocab'][w_] += 100
     feitos = carregar_feitos(); revs = carregar_set(REVISADOS)
     refazer = bool(cfg.get('refazer_rev')) and not gfix
     if refazer:         # revisa de novo tambem o que ja foi revisado; o que ja foi refeito nesta rodada so fica de fora ao RETOMAR
@@ -2134,7 +2199,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
         """Revisa uma unidade (pedaco do arquivo k) usando so o servidor u. -> 'ok' | 'parado' | 'caiu'"""
         n, linhas, orig, idx0 = plano[k]
         with L:
-            idx = [i for i in (idx0 if sub is None else sub) if gfix or linhas[i][1] not in revs]
+            idx = [i for i in (idx0 if sub is None else sub) if linhas[i][1] not in (gdone if gfix else revs)]
         if not idx: return 'ok'
         caminho = os.path.join(pasta, n)
         fidx = k + 1; fpend = len(idx); fdone = 0
@@ -2154,9 +2219,10 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
             with L:
                 gravar_arquivo(caminho, linhas)
                 if novos:
-                    with open(REVISADOS, 'a', encoding='ascii') as f:
-                        f.write(''.join('%d\n' % x for x in novos))
-                    revs.update(novos)
+                    if not gfix:            # Glossary fix / Fix bad words so trocam um termo: a linha ainda precisa do Full review
+                        with open(REVISADOS, 'a', encoding='ascii') as f:
+                            f.write(''.join('%d\n' % x for x in novos))
+                    (gdone if gfix else revs).update(novos)
                     if gfix:
                         with open(GLOSS_FEITOS, 'a', encoding='ascii') as f:
                             f.write(''.join('%d\n' % x for x in novos))
@@ -2322,6 +2388,7 @@ def revisar_arquivos(cfg, log=print, prog=lambda f, m: None, parar=None):
     if badfix:
         resto = linhas_com_palavras_erradas(pasta, nomes, cfg.get('idioma'))
         log('Bad words check after the fix: %d line(s) still use a wrong word (see Edit translations > Show > "Marked for review: bad words").' % sum(len(v) for v in resto.values()))
+        desmarcar_corrigidas(pasta, cfg.get('idioma'), log)
     elif gfix:
         corrigir_tags_glossario(pasta, nomes, cfg['glossario'], log)
         resto = violacoes_glossario(pasta, nomes, cfg['glossario'], log, cfg)
@@ -3632,7 +3699,7 @@ def gui():
         cfg = cfg_tela()
         m = op.get('modo', 'full')
         cfg.update(pular_falhas=bool(op.get('pular_falhas')), refazer_rev=bool(op.get('refazer_rev')) and m == 'full',
-                   consist=m == 'consist', think_rev=bool(op.get('think_rev')), gloss_fix=m == 'fix', gloss_listar=m == 'list', badfix=m == 'badfix',
+                   consist=m == 'consist', think_rev=bool(op.get('think_rev')) and m not in ('list', 'consist'), gloss_fix=m == 'fix', gloss_listar=m == 'list', badfix=m == 'badfix',
                    gloss_todas=m == 'fix' and bool(op.get('gloss_todas')), retomar=retomar, marcadas=m == 'marked')
         if op.get('cats'): cfg['cats'] = list(op['cats'])
         if m == 'reader':
@@ -3727,7 +3794,7 @@ def gui():
         def atualizar_(*_):
             m_ = modo.get()
             for val, w in extras_.items(): w.state(['!disabled'] if m_ == val else ['disabled'])
-            w_think.state(['disabled'] if m_ == 'list' else ['!disabled'])        # Think: opcional em todos os modos (menos o que so lista)
+            w_think.state(['disabled'] if m_ in ('list', 'consist') else ['!disabled'])        # Think: opcional em todos os modos que usam o modelo
             w_pular.state(['!disabled'] if m_ in ('full', 'fix') else ['disabled'])
         modo.trace_add('write', atualizar_); atualizar_()
         fb_ = ttk.Frame(top); fb_.pack(pady=10)
@@ -3861,7 +3928,8 @@ def gui():
             def marcar(e, tg=tg, dado=dado):
                 try:
                     os.makedirs(core.DADOS, exist_ok=True)
-                    with open(MARCAS, 'a', encoding='utf-8', newline='\n') as f: f.write('\t'.join(dado) + '\n')
+                    with _MARCAS_IO:
+                        with open(MARCAS, 'a', encoding='utf-8', newline='\n') as f: f.write('\t'.join(dado) + '\n')
                 except OSError:
                     return
                 txt.configure(state='normal')
