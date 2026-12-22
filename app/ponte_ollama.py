@@ -3601,16 +3601,18 @@ def gui():
         return True
 
     def checar_versao():
-        """Ao abrir o jogo na lista: confere em segundo plano se o jogo atualizou os textos e oferece aplicar a atualizacao."""
+        """Ao abrir o jogo na lista: confere se o jogo atualizou os textos (tudo fica travado ate terminar) e oferece aplicar a atualizacao."""
         if getattr(JOGO, 'ID', '') != 'swtor' or precisa_realinhar(): return
         import ponte_update
         res = {}
-        def ver():
-            try: res['r'] = ponte_update.verificar_jogo()
+        if estado['rodando']: return
+        def ver(p):
+            try: res['r'] = ponte_update.verificar_jogo(p)
             except Exception as e: res['erro'] = str(e)
-        threading.Thread(target=ver, daemon=True).start()
+        log('Checking game files ...')
+        passo_jogo('Checking game files', ver)
         def espera():
-            if not res: root.after(300, espera); return
+            if not res or estado['rodando']: root.after(150, espera); return
             if not painel['ativo']: return
             if 'erro' in res:
                 log('Could not check the game version (is the game being updated right now?): %s' % res['erro'][:200]); return

@@ -71,15 +71,17 @@ def _ja_traduzido(tor):
     return len(set(hs)) != len(hs)
 
 
-def verificar_jogo():
+def verificar_jogo(prog=lambda x: None):
     """Olha se o jogo foi atualizado, sem mudar nada e sem modelo. -> None (nada a fazer) ou dict(novos, removidos)."""
     nome = core.TORS[0]; tor = core.caminho_tor(nome)
     if not (os.path.isfile(tor) and os.path.isfile(core.MANIFESTO) and os.path.isdir(core.ORIG)): return None
     st = core._estado().get(nome, {})
     if not st.get('backup_sha256'): return None
+    prog(0.1)
     if not st.get('texto_desatualizado') and core.sha256_arquivo(tor) in (st.get('backup_sha256'), st.get('saida_sha256')): return None
     if _ja_traduzido(tor): return None
-    novo = set(extrair(tor)[0]); velho = set(core.ler_traducoes(core.ORIG, lambda *a: None).values())
+    prog(0.3)
+    novo = set(extrair(tor)[0]); prog(0.75); velho = set(core.ler_traducoes(core.ORIG, lambda *a: None).values())
     return dict(novos=len(novo - velho), removidos=len(velho - novo))
 
 
