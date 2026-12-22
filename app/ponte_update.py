@@ -70,7 +70,7 @@ def _arquivo_novo(nome='swtor_en-us_global_1.tor'):
     if not os.path.isfile(tor): raise core.PonteErro('Game file not found: %s' % tor)
     st = core._estado().get(nome, {})
     sha = core.sha256_arquivo(tor)
-    if sha in {st.get('backup_sha256'), st.get('saida_sha256')}:
+    if sha in {st.get('backup_sha256'), st.get('saida_sha256')} and not (sha == st.get('backup_sha256') and st.get('texto_desatualizado')):
         raise core.PonteErro('No update detected: the game file is the same one the Bridge already knows (original or REPACK output). If the game updates and replaces the file, run again.')
     return nome, tor, sha
 
@@ -171,6 +171,117 @@ def _remapear_listas(en, uid_novo, arq_de):
         except OSError: pass
 
 
+REALINHAR = os.path.join(core.DADOS, 'realinhar.json')        # existe = a traducao ainda usa a numeracao de uma versao anterior
+
+
+def falta_realinhar():
+    return os.path.isfile(REALINHAR)
+
+
+def _copiar_atual():
+    """Copia traducao + progresso para texto_update/_antes_de_realinhar_<data>. -> pasta"""
+    dest = os.path.join(UPD, '_antes_de_realinhar_' + time.strftime('%Y%m%d_%H%M%S'))
+    for pasta in (core.TRAD, core.DADOS):
+        if os.path.isdir(pasta): shutil.copytree(pasta, os.path.join(dest, os.path.basename(pasta)))
+    return dest
+
+
+def preparar_realinhamento(antigo_, log=print):
+    """Chamado pelo Unpack antes de trocar o texto_original: guarda a numeracao antiga e uma copia de tudo."""
+    if falta_realinhar(): return              # ja havia um pendente (parou no meio): a numeracao guardada la e a que vale
+    dest = _copiar_atual()
+    os.makedirs(core.DADOS, exist_ok=True)
+    arq = os.path.join(core.DADOS, 'realinhar_antigo.json.gz')
+    with gzip.open(arq, 'wt', encoding='utf-8') as f: json.dump({str(u): t for u, t in antigo_.items()}, f)
+    with open(REALINHAR, 'w', encoding='utf-8') as f: json.dump(dict(numeracao=os.path.basename(arq), copia=dest), f)
+    log('The line codes changed: the translation will be re-aligned (safety copy in %s).' % dest)
+
+
+def realinhar_pendente(log=print, prog=lambda x: None):
+    """Leva traducao e progresso da numeracao antiga para a do texto_original atual, frase por frase (pelo texto em ingles)."""
+    if not falta_realinhar(): return None
+    with open(REALINHAR, 'r', encoding='utf-8') as f: inf = json.load(f)
+    log('Re-aligning the translation with the current game text ...'); prog(0.05)
+    if inf.get('numeracao'):
+        with gzip.open(os.path.join(core.DADOS, inf['numeracao']), 'rt', encoding='utf-8') as f:
+            en = {int(u): t for u, t in json.load(f).items()}
+    else:                                       # numeracao refeita a partir do .backup antigo do jogo
+        cam = core.caminho_tor(inf['backup_antigo'])
+        if not os.path.isfile(cam): raise core.PonteErro('Old game backup not found: %s' % cam)
+        en = dict(enumerate(extrair(cam)[0]))
+    prog(0.2)
+    novo_en = core.ler_traducoes(core.ORIG, lambda *a: None)
+    pt = core.ler_traducoes(core.TRAD, lambda *a: None)
+    if not novo_en or not pt: raise core.PonteErro('Nothing to re-align (texto_original or texto_traduzido is empty).')
+    # prova de que a traducao esta mesmo na numeracao antiga: nomes, numeros e marcadores batem mais com a frase antiga
+    pistas = lambda t: set(re.findall(r"<<[^>]*>>|\d+|\b[A-Z][\w'-]{3,}", t))
+    velho = atual = 0
+    for u, p in pt.items():
+        a, b = en.get(u), novo_en.get(u)
+        if a is None or b is None or a == b or p in (a, b): continue
+        x, y, z = pistas(p), pistas(a), pistas(b)
+        if y == z: continue
+        sa, sb = len(x & y) / max(1, len(x | y)), len(x & z) / max(1, len(x | z))
+        velho += sa > sb; atual += sb > sa
+    log('Check: %d line(s) match the OLD numbering, %d the current one.' % (velho, atual))
+    if atual > velho:
+        raise core.PonteErro('The translation already looks aligned with the current text; nothing was changed. Details: %s' % REALINHAR)
+    if not inf.get('copia'):
+        inf['copia'] = _copiar_atual()
+        with open(REALINHAR, 'w', encoding='utf-8') as f: json.dump(inf, f)
+        log('Safety copy: %s' % inf['copia'])
+    prog(0.4)
+    memoria = {en[u]: p for u, p in pt.items() if u in en and p and p != en[u]}
+    corr = 0                                    # correcoes pontuais enviadas junto: {ingles: [traducao esperada, traducao nova]}
+    for t, (antes, depois) in (inf.get('correcoes') or {}).items():
+        if memoria.get(t) == antes: memoria[t] = depois; corr += 1
+    if corr: log('Corrections applied to %d line(s).' % corr)
+    uid_novo = {t: u for u, t in novo_en.items()}
+    ids = lambda c: sorted({uid_novo[en[u]] for u in _set(c) if u in en and en[u] in uid_novo and (en[u] in memoria or pt.get(u, en[u]) == en[u])})
+    feitos_, revs_ = ids(FEITOS), ids(REVISADOS)
+    # monta a pasta nova ao lado e so entao troca
+    tmp = core.TRAD + '_novo'
+    if os.path.isdir(tmp): shutil.rmtree(tmp)
+    os.makedirs(tmp); arq_de = {}; usados = 0
+    nomes = sorted(n for n in os.listdir(core.ORIG) if n.lower().endswith('.txt') and not n.startswith('_'))
+    for k, n in enumerate(nomes):
+        us = sorted(core.ler_traducoes_arquivo(os.path.join(core.ORIG, n)).items())
+        for u, _t in us: arq_de[u] = n
+        if any(t in memoria for _u, t in us):
+            usados += sum(t in memoria for _u, t in us)
+            with open(os.path.join(tmp, n), 'w', encoding='utf-8', newline='\n') as f:
+                f.writelines('U%07d\t%s\n' % (u, core.esc(memoria.get(t, t))) for u, t in us)
+        if k % 50 == 0: prog(0.4 + 0.5 * k / max(1, len(nomes)))
+    if usados != sum(t in uid_novo for t in memoria):
+        raise core.PonteErro('Re-alignment check failed (%d lines written, %d expected). Nothing was changed.' % (usados, sum(t in uid_novo for t in memoria)))
+    velha = core.TRAD + '_velho'
+    if os.path.isdir(velha): shutil.rmtree(velha)
+    os.replace(core.TRAD, velha)
+    try: os.replace(tmp, core.TRAD)
+    except OSError:
+        os.replace(velha, core.TRAD); raise core.PonteErro('Could not swap the folder (a file is open somewhere). Close other programs using it and try again. Nothing was changed.')
+    try:
+        for caminho, lista in ((FEITOS, feitos_), (REVISADOS, revs_)):
+            with open(caminho + '.tmp', 'w', encoding='ascii') as f: f.write(''.join('%d\n' % u for u in lista))
+            os.replace(caminho + '.tmp', caminho)
+        _remapear_listas(en, uid_novo, arq_de)
+    except BaseException:                       # nao deixa metade nova, metade velha
+        shutil.rmtree(core.TRAD, ignore_errors=True); os.replace(velha, core.TRAD)
+        for n in os.listdir(os.path.join(inf['copia'], os.path.basename(core.DADOS))):
+            if n != os.path.basename(REALINHAR) and n.endswith('.txt'):
+                shutil.copy2(os.path.join(inf['copia'], os.path.basename(core.DADOS), n), os.path.join(core.DADOS, n))
+        raise
+    os.remove(REALINHAR)
+    if inf.get('numeracao'):
+        try: os.remove(os.path.join(core.DADOS, inf['numeracao']))
+        except OSError: pass
+    shutil.rmtree(velha, ignore_errors=True)
+    prog(1.0)
+    log('Re-aligned: %d translated line(s) in the right place, %d no longer exist in the game (kept in the safety copy: %s).'
+        % (usados, len(memoria) - usados, inf['copia']))
+    return dict(linhas=usados, fora=len(memoria) - usados, feitos=len(feitos_), revisados=len(revs_))
+
+
 def aplicar(log=print, prog=lambda x: None):
     r = comparar(log, lambda x: prog(x * 0.3))
     nt, ncat, ntab, memoria, en, man = r['_nt'], r['_ncat'], r['_ntab'], r['_memoria'], r['_en'], r['_man']
@@ -184,11 +295,12 @@ def aplicar(log=print, prog=lambda x: None):
     prog(0.4)
     # 2) novo .backup (o antigo e renomeado, nunca apagado)
     bak = tor + '.backup'; tmp = bak + '.novo'
-    shutil.copyfile(tor, tmp)
-    if os.path.getsize(tmp) != os.path.getsize(tor):
-        os.remove(tmp); raise core.PonteErro('Failed to copy the new backup (size differs).')
-    if os.path.isfile(bak): os.replace(bak, bak + '.antiga_' + ts)
-    os.replace(tmp, bak)
+    if not (os.path.isfile(bak) and core.sha256_arquivo(bak) == sha):        # 'Backup original' pode ja ter renovado o .backup
+        shutil.copyfile(tor, tmp)
+        if os.path.getsize(tmp) != os.path.getsize(tor):
+            os.remove(tmp); raise core.PonteErro('Failed to copy the new backup (size differs).')
+        if os.path.isfile(bak): os.replace(bak, bak + '.antiga_' + ts)
+        os.replace(tmp, bak)
     # 3) feitos/revisados remapeados para os novos codigos
     uid_novo = {t: u for u, t in enumerate(nt)}
     f_old, r_old = _set(FEITOS), _set(REVISADOS)
@@ -228,7 +340,7 @@ def aplicar(log=print, prog=lambda x: None):
     # 5) manifesto, estado, feitos
     novo_man = dict(versao=1, n_uid=len(nt), tors=[dict(nome=nome, backup_tamanho=os.path.getsize(bak), tabelas=ntab)])
     with gzip.open(core.MANIFESTO, 'wt', encoding='utf-8') as f: json.dump(novo_man, f)
-    st = core._estado(); st.setdefault(nome, {})['backup_sha256'] = sha; st[nome].pop('saida_sha256', None)
+    st = core._estado(); st.setdefault(nome, {})['backup_sha256'] = sha; st[nome].pop('saida_sha256', None); st[nome].pop('texto_desatualizado', None)
     core._salvar_estado(st)
     for caminho, lista in ((FEITOS, f_new), (REVISADOS, r_new)):
         with open(caminho, 'w', encoding='ascii') as f: f.write(''.join('%d\n' % u for u in lista))

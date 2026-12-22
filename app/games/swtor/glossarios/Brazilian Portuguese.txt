@@ -1,6 +1,7 @@
 # COMO ESCREVER:  Termo em ingles = Traducao: nota
 #   - Varias formas aceitas: separe com " ou " (ex.: masculino ou feminino).
 #   - Explicacoes ficam sempre DEPOIS de dois-pontos.
+#   - Se um termo faz parte de outro maior (Shadow / Shadow of Revan), vale a linha do maior.
 #   - Cada linha vale para um termo, exatamente como aparece no jogo (maiuscula conta; o plural precisa de linha propria).
 
 # Tags de acao/tom das opcoes de dialogo: sempre verbo no infinitivo
@@ -59,7 +60,7 @@ Jedi Consular = Consular Jedi: classe
 Jedi Consulars = Consulares Jedi
 Sage = Sábio ou Sábia: classe avançada do Consular Jedi
 Sages = Sábios ou Sábias
-Shadow = Sombra ou Shadow of Revan: classe avançada do Consular Jedi; sombra comum (escuridão, silhueta) também é sombra. Só o nome da expansão Shadow of Revan fica em inglês
+Shadow = Sombra: classe avançada do Consular Jedi; sombra comum (escuridão, silhueta) também é sombra
 Shadows = Sombras
 Trooper = Soldado ou Soldada: classe; também em nomes compostos (Imperial Trooper = Soldado Imperial, Shock Trooper = Soldado de Choque)
 Troopers = Soldados ou Soldadas ou Tropas
@@ -80,7 +81,14 @@ Sith Warrior = Guerreiro Sith ou Guerreira Sith: classe
 Sith Warriors = Guerreiros Sith ou Guerreiras Sith
 Juggernaut = Juggernaut: classe avançada do Guerreiro Sith, não traduzir
 Marauder = Devastador ou Devastadora: classe avançada do Guerreiro Sith. Nunca usar Saqueador para a classe
-Marauders = Devastadores ou Devastadoras
+MARAUDER = DEVASTADOR: a mesma classe, em maiúsculas
+Marauders = Devastadores ou Saqueadores: Devastadores quando for a classe (Sith, jogadores, PvP, estilo de combate). Saqueadores quando for um bando ou grupo de inimigos (os piratas Marauders de Hoth, Black Sun, White Maw)
+# Marauder que NAO e a classe (bandos e inimigos comuns). O termo mais longo sempre vence o mais curto.
+primary Marauder base = base principal dos Saqueadores
+Black Sun Marauders = Saqueadores do Black Sun
+Howling Tempest Marauders = Saqueadores de Howling Tempest
+Red Hull Marauders = Saqueadores Red Hull
+Marauders of Dantooine = Saqueadores de Dantooine
 Sith Inquisitor = Inquisidor Sith ou Inquisidora Sith: classe
 Sith Inquisitors = Inquisidores Sith ou Inquisidoras Sith
 Sorcerer = Feiticeiro ou Feiticeira: classe avançada do Inquisidor Sith

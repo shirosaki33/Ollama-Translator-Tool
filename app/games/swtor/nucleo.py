@@ -317,7 +317,9 @@ def garantir_backup(nome, assets=None, log=print, atualizar=False):
                 os.remove(novo); raise PonteErro('Failed to copy the new backup (size differs).')
             os.replace(bak, bak + '.antiga_' + ts)
             os.replace(novo, bak)
-            st[nome]['backup_sha256'] = sha_tor; st[nome].pop('saida_sha256', None); _salvar_estado(st)
+            st[nome]['backup_sha256'] = sha_tor; st[nome].pop('saida_sha256', None)
+            st[nome]['texto_desatualizado'] = True          # texto_original ainda e da versao velha: 'Check game update' precisa rodar
+            _salvar_estado(st)
             log('New backup created (%d MB). The old one is now %s.antiga_%s' % (os.path.getsize(bak) // 2**20, os.path.basename(bak), ts))
             log('The unpacked text in "data" still comes from the OLD version: run "Check game update" to bring the new text in (your translations are kept).')
         return bak
@@ -385,6 +387,13 @@ def desempacotar(modo='split', max_textos=1000, max_chars=40000, cats=None,
         log('  %d text tables found.' % len(tabelas))
     log('Unique texts to translate: %d (%d characters).' % (len(textos), sum(len(t) for t in textos)))
 
+    # os codigos U dependem da versao do jogo: guarda a numeracao de agora para realinhar a traducao depois de extrair
+    antigo = ler_traducoes(ORIG, lambda *a: None) if (cats == set(CAT_NOMES) and so_com_letras and os.path.isdir(ORIG) and os.path.isdir(TRAD)
+                                                      and any(n.lower().endswith('.txt') for n in os.listdir(TRAD))) else {}
+    if antigo and all(u < len(textos) and textos[u] == t for u, t in antigo.items()): antigo = {}
+    if antigo:              # copia de seguranca ANTES de mudar qualquer coisa; so apagada a marca quando tudo terminar
+        import ponte_update
+        ponte_update.preparar_realinhamento(antigo, log)
     # escreve arquivos
     os.makedirs(ORIG, exist_ok=True)
     os.makedirs(TRAD, exist_ok=True)
@@ -420,10 +429,23 @@ def desempacotar(modo='split', max_textos=1000, max_chars=40000, cats=None,
     os.makedirs(DADOS, exist_ok=True)
     with gzip.open(MANIFESTO, 'wt', encoding='utf-8') as f:
         json.dump(dict(versao=1, n_uid=len(textos), tors=tors_man), f)
+    st = _estado()
+    if any(isinstance(v, dict) and v.pop('texto_desatualizado', None) for v in st.values()): _salvar_estado(st)
+    if antigo: ponte_update.realinhar_pendente(log)
     log('Done: %d file(s) in %s' % (len(arquivos), ORIG))
     log('Translate and save the files (same format) in: %s' % TRAD)
     prog(1.0)
     return dict(arquivos=len(arquivos), textos=len(textos), tabelas=total_tabs)
+
+
+def ler_traducoes_arquivo(caminho):
+    """{uid: texto cru} de um arquivo so (uma linha por texto)."""
+    d = {}
+    with open(caminho, 'r', encoding='utf-8-sig', errors='replace', newline='') as f:
+        for ln in f:
+            m = RE_CHAVE.match(ln.rstrip('\r\n'))
+            if m: d[int(m.group(1))] = unesc(m.group(2))
+    return d
 
 
 def ler_traducoes(pasta, log=print):

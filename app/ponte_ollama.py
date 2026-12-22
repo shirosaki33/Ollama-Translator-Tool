@@ -1944,17 +1944,21 @@ def regras_glossario(glossario):
 
 def violacoes_linha(regras, en, pt):
     """[(termo, valor)] do glossario manual que o original tem e a traducao nao usa."""
-    tl = pt.lower()
-    return [(t, v) for t, v, rx, fs in regras if rx.search(en) and not any(f in tl for f in fs)]
+    tl = pt.lower(); out = []
+    for t, v, rx, fs in regras:
+        if not rx.search(en) or any(f in tl for f in fs): continue
+        # o termo mais longo manda: "Black Sun Marauders" tem a sua propria linha, entao ali nao vale a regra de "Marauders"
+        cob = [m.span() for t2, _v2, rx2, _f2 in regras if len(t2) > len(t) and t in t2 for m in rx2.finditer(en)]
+        if all(any(a <= m.start() and m.end() <= b for a, b in cob) for m in rx.finditer(en)): continue
+        out.append((t, v))
+    return out
 
 
 def violacoes_glossario(pasta, nomes, glossario, log=print, cfg=None):
     """Linhas traduzidas cujo ingles tem um termo do glossario e a traducao nao usa nenhuma das formas esperadas.
     -> lista de (arquivo, uid, termo, esperado, ingles, traducao). Grava o relatorio em dados/glossario_erros.txt."""
-    regras = []
+    regras = regras_glossario(glossario)
     excl = {a.lower() for a, _ in glossario}
-    for termo, valor in glossario:
-        regras.append((termo, valor, re.compile(r'(?<!\w)' + re.escape(termo) + r'(?!\w)'), [f.lower() for f in _formas_glossario(valor, termo)]))
     out = []
     for n in nomes:
         po = os.path.join(core.ORIG, n)
@@ -1964,8 +1968,7 @@ def violacoes_glossario(pasta, nomes, glossario, log=print, cfg=None):
                 continue
             en = orig.get(l[1], '')
             tl = l[2].lower()
-            for termo, valor, rx, formas in regras:
-                if rx.search(en) and not any(f in tl for f in formas):
+            for termo, valor in violacoes_linha(regras, en, l[2]):
                     out.append((n, l[1], termo, ' / '.join(_formas_glossario(valor, termo)), en, l[2]))
             if cfg and cfg.get('auto'):          # glossario automatico: mesma checagem
                 for o, t in termos_auto(cfg, en, excl):
@@ -3585,17 +3588,30 @@ def gui():
         executar(trabalho)
         if bt_par: bt_par.state(['disabled'])
 
+    def precisa_realinhar():
+        """True = a traducao ainda esta na numeracao de outra versao do jogo; oferece o conserto e segura a tarefa pedida."""
+        if getattr(JOGO, 'ID', '') != 'swtor': return False
+        import ponte_update
+        if not ponte_update.falta_realinhar(): return False
+        if estado['rodando']: return True
+        if messagebox.askyesno('Translation out of place', 'The game text was unpacked again after a game update and the line codes changed, so the '
+                'translations are attached to the WRONG sentences.\n\nThis fix puts every translation back in the right place (a full safety copy is made '
+                'first). It does not touch the game files.\n\nFix it now?  (Translate, Review, Edit and Repack stay blocked until it is done.)'):
+            passo_jogo('Re-align translation', lambda p: ponte_update.realinhar_pendente(log, p))
+        return True
+
     def backup_original():
         passo_jogo('Backup original', backup_idiomas)
 
     def extrair_textos():
         if not messagebox.askyesno('Unpack game text', 'This rebuilds the texto_original folder from the game backup.\n'
-                'Translated files are not touched.\n\n'
+                'If the line codes changed, your translations are moved to the right lines (a safety copy is made first).\n\n'
                 'After a game update, use "Check game update" instead.\n\nContinue?'):
             return
         passo_jogo('Unpack game text', lambda p: core.desempacotar(log=log, prog=p))
 
     def instalar():
+        if precisa_realinhar(): return
         if painel.get('idioma'): painel['idioma']()
         # escolha das categorias a instalar (padrao: so os dialogos)
         feitos = {}
@@ -3658,7 +3674,7 @@ def gui():
         dest = filedialog.asksaveasfilename(parent=root, title='Export translation (.zip)', initialdir=pasta_, defaultextension='.zip',
                                             initialfile='Translation_%s_%s.zip' % (idi_, time.strftime('%Y%m%d')),
                                             filetypes=[('Zip', '*.zip')])
-        if not dest: return
+        if not dest or precisa_realinhar(): return
         guardar()
         passo_jogo('Export translation', lambda p: core.exportar_zip(dest, idi_, ingles_resto=bool(ingles_resto.get()) and idi_ != 'en-us', log=log, prog=p))
 
@@ -3684,6 +3700,7 @@ def gui():
         threading.Thread(target=lambda: leitor_rodar(cfg, log, parar, fim_ev), daemon=True).start()
 
     def iniciar():
+        if precisa_realinhar(): return
         cfg = cfg_tela()
         if not cfg['cats']:
             messagebox.showinfo('Start', 'Select at least one part to translate.'); return
@@ -3759,11 +3776,13 @@ def gui():
         else:
             d = pausa_ler()
             if not d: atualizar_pausa(); return
+            if precisa_realinhar(): return
             log('Resuming the paused review (%s).' % d.get('t', ''))
             if not lancar_review(d['op'], root, retomar=True): atualizar_pausa()
 
     def revisar_():
         """Janela de opcoes da revisao (mesmo sistema da janela 'Repack game files')."""
+        if precisa_realinhar(): return
         top = tk.Toplevel(root); top.title('Review'); top.transient(root); top.grab_set()
         modo = tk.StringVar(value='full'); gl_todas = tk.BooleanVar(value=True); pular_f = tk.BooleanVar(value=False); refazer_v = tk.BooleanVar(value=False); reler_v = tk.BooleanVar(value=False)
         # ---- 1) o que fazer (um grupo por modo; a opcao extra de cada modo fica logo abaixo dele)
@@ -3806,6 +3825,7 @@ def gui():
         ttk.Button(fb_, text='Cancel', command=top.destroy).pack(side='left', padx=8)
 
     def tudo():
+        if precisa_realinhar(): return
         if not messagebox.askyesno('Check game update', 'This runs, in order:\n'
                 '1) apply the game update (keeps what is translated; saves the previous version)\n'
                 '2) translate only the new texts with the chosen model\n\n'
@@ -3837,6 +3857,7 @@ def gui():
 
     bt_atual.configure(command=lambda: threading.Thread(target=atualizar_modelos, args=(servidores(),), daemon=True).start())
     def editar_():
+        if precisa_realinhar(): return
         import ponte_editor
         ponte_editor.abrir(root, sys.modules[__name__], log)
     bt_test.configure(command=testar)
@@ -3882,6 +3903,7 @@ def gui():
         if pausa_ler(): log('A paused review is waiting: press "Resume review" to continue from where it stopped.')
         atualizar_pausa()
         contar()
+        root.after(400, precisa_realinhar)
 
     def desativar_jogo():
         nonlocal lpend, bt_par, bt_ini, bt_all, bt_rev, bt_edt, bt_bak, bt_unp, bt_res, bt_rep, bt_btr, bt_mod
