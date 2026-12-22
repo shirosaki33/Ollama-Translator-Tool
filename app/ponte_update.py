@@ -65,6 +65,24 @@ def antigo(log=print):
     return man, en, pt, memoria
 
 
+def _ja_traduzido(tor):
+    """True se o .tor e um arquivo feito por esta ferramenta (o Repack acrescenta tabelas repetidas; o do jogo nunca tem)."""
+    with open(tor, 'rb') as f: hs = [s['h'] for s in core.ler_tabela(f)]
+    return len(set(hs)) != len(hs)
+
+
+def verificar_jogo():
+    """Olha se o jogo foi atualizado, sem mudar nada e sem modelo. -> None (nada a fazer) ou dict(novos, removidos)."""
+    nome = core.TORS[0]; tor = core.caminho_tor(nome)
+    if not (os.path.isfile(tor) and os.path.isfile(core.MANIFESTO) and os.path.isdir(core.ORIG)): return None
+    st = core._estado().get(nome, {})
+    if not st.get('backup_sha256'): return None
+    if not st.get('texto_desatualizado') and core.sha256_arquivo(tor) in (st.get('backup_sha256'), st.get('saida_sha256')): return None
+    if _ja_traduzido(tor): return None
+    novo = set(extrair(tor)[0]); velho = set(core.ler_traducoes(core.ORIG, lambda *a: None).values())
+    return dict(novos=len(novo - velho), removidos=len(velho - novo))
+
+
 def _arquivo_novo(nome='swtor_en-us_global_1.tor'):
     tor = core.caminho_tor(nome)
     if not os.path.isfile(tor): raise core.PonteErro('Game file not found: %s' % tor)
@@ -72,6 +90,8 @@ def _arquivo_novo(nome='swtor_en-us_global_1.tor'):
     sha = core.sha256_arquivo(tor)
     if sha in {st.get('backup_sha256'), st.get('saida_sha256')} and not (sha == st.get('backup_sha256') and st.get('texto_desatualizado')):
         raise core.PonteErro('No update detected: the game file is the same one the Bridge already knows (original or REPACK output). If the game updates and replaces the file, run again.')
+    if _ja_traduzido(tor):       # nunca tomar um arquivo traduzido como se fosse o original novo
+        raise core.PonteErro('No update detected: the game file is a translated one (made by this tool), not a new version from the game.')
     return nome, tor, sha
 
 

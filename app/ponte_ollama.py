@@ -3600,6 +3600,33 @@ def gui():
             passo_jogo('Re-align translation', lambda p: ponte_update.realinhar_pendente(log, p))
         return True
 
+    def checar_versao():
+        """Ao abrir o jogo na lista: confere em segundo plano se o jogo atualizou os textos e oferece aplicar a atualizacao."""
+        if getattr(JOGO, 'ID', '') != 'swtor' or precisa_realinhar(): return
+        import ponte_update
+        res = {}
+        def ver():
+            try: res['r'] = ponte_update.verificar_jogo()
+            except Exception as e: res['erro'] = str(e)
+        threading.Thread(target=ver, daemon=True).start()
+        def espera():
+            if not res: root.after(300, espera); return
+            if not painel['ativo']: return
+            if 'erro' in res:
+                log('Could not check the game version (is the game being updated right now?): %s' % res['erro'][:200]); return
+            r = res['r']
+            if not r: log('Game version check: no update, the game texts are the same.'); return
+            quais = ('%d new or changed text(s), %d removed.' % (r['novos'], r['removidos'])) if (r['novos'] or r['removidos']) else 'The texts are the same, only the file was replaced.'
+            log('THE GAME WAS UPDATED. %s Use "Check game update", then "Repack game files".' % quais)
+            if estado['rodando']: return
+            if messagebox.askyesno('The game was updated', 'The game text file is from a new version.\n%s\n\n'
+                    'Apply the update now? Everything already translated is kept in the right place and a copy of the previous version is saved. '
+                    'No model is needed and the game file is not changed.\n\n'
+                    'Then: Start / Continue translates the new texts, and Repack puts the translation back into the game.' % quais):
+                pausa_limpar(); atualizar_pausa()
+                passo_jogo('Apply game update', lambda p: ponte_update.aplicar(log, p))
+        espera()
+
     def backup_original():
         passo_jogo('Backup original', backup_idiomas)
 
@@ -3903,7 +3930,7 @@ def gui():
         if pausa_ler(): log('A paused review is waiting: press "Resume review" to continue from where it stopped.')
         atualizar_pausa()
         contar()
-        root.after(400, precisa_realinhar)
+        root.after(400, checar_versao)
 
     def desativar_jogo():
         nonlocal lpend, bt_par, bt_ini, bt_all, bt_rev, bt_edt, bt_bak, bt_unp, bt_res, bt_rep, bt_btr, bt_mod
