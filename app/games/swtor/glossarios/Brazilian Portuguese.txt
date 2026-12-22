@@ -1,9 +1,13 @@
+# COMO ESCREVER:  Termo em ingles = Traducao: nota
+#   - Varias formas aceitas: separe com " ou " (ex.: masculino ou feminino).
+#   - Explicacoes ficam sempre DEPOIS de dois-pontos.
+#   - Cada linha vale para um termo, exatamente como aparece no jogo (maiuscula conta; o plural precisa de linha propria).
 
 # Tags de acao/tom das opcoes de dialogo: sempre verbo no infinitivo
 [Flirt] = [Flertar]
-[Flirt.] = [Flertar.]
+[Flirt.] = [Flertar]
 [Lie] = [Mentir]
-[Lie.] = [Mentir.]
+[Lie.] = [Mentir]
 [Attack] = [Atacar]
 [Force Persuade] = [Persuadir pela Força]
 [Refuse Quest] = [Recusar Missão]
@@ -13,37 +17,86 @@
 [Whisper] = [Sussurrar]
 
 # Termos de jogo
-Weekly = Semanal
+Weekly = Semanal ou Semanais
 Daily = Diário (masculino) ou Diária (feminino): concorde com o gênero da palavra que acompanha, ex. Daily Area = Área Diária, Daily Objectives = Objetivos Diários, Daily Mission = Missão Diária
-calls e call = chamar ou chamando dependendo do contexto da frase, use xingar quando o termo for explicitito para um xingamento girias não contam
-nerfherder = giria do star wars manter ele como nome original colocar "nerfherder" para destacar o sentido
-shuttle = transporte ou nave de transporte o termo correto vai depender do contexto da frase
+shuttle = transporte ou nave: escolha pelo contexto da frase (também pode ser nave de transporte)
+Offhand = Mão Secundária: em nomes de itens e espaços de equipamento
+
+# Girias
+nerfherder = nerfherder: gíria de Star Wars, um xingamento leve. Não traduzir; escrever entre aspas. Em "X calls Y a nerfherder", use "X chama Y de "nerfherder""
+nerf herder = nerfherder: a mesma gíria, não traduzir
+
+# Nomes do universo Star Wars
+Jedi = Jedi: igual no masculino, feminino e plural
+Sith = Sith: igual no masculino, feminino e plural
+Rakata = Rakata: raça alienígena, não alterar a escrita
+Hutt = Hutt: raça alienígena, não alterar a escrita (plural Hutts)
+Dread Masters = Dread Masters: não traduzir
+Outer Rim = Outer Rim: não traduzir
+Shadow of Revan = Shadow of Revan: nome da expansão, não traduzir
+Underworld = Submundo
+Shadow Syndicate = Sindicato das Sombras
+Syndicate = Sindicato
+
+# Armas
+Blaster = Blaster: não traduzir (Blaster Rifle = Rifle Blaster, Blaster Pistol = Pistola Blaster)
+Lightsaber = Sabre de Luz ou Sabres de Luz
+lightsaber = sabre de luz ou sabres de luz
+Lightsabers = Sabres de Luz
+lightsabers = sabres de luz
+Saberstaff = Cajado de Sabre ou Cajados de Sabre
 
 # Classes e classes avancadas (o jogo nao tem versao oficial em portugues: estes sao os nomes usados neste projeto).
-# Use o mesmo nome em jogador, habilidades, mestres de classe, missoes de classe, codex e interface. Plurais: acrescente "s" (Guardioes, Devastadores...).
+# Use o mesmo nome em jogador, habilidades, mestres de classe, missoes de classe, codex e interface.
 # --- Republica ---
-Jedi Knight = Cavaleiro Jedi
-Guardian = Guardião: quando for a classe avançada do Cavaleiro Jedi (plural Guardiões); guardião comum (quem protege/vigia algo) continua guardião
-Sentinel = Sentinela: quando for a classe avançada do Cavaleiro Jedi (plural Sentinelas)
-Jedi Consular = Consular Jedi
-Sage = Sábio: quando for a classe avançada do Consular Jedi (plural Sábios)
-Shadow = Sombra: quando for a classe avançada do Consular Jedi (plural Sombras); sombra comum (escuridão, silhueta) continua sombra
-Trooper = Soldado, variação troopers e o plural
-Commando = Comando: quando for a classe avançada do Soldado (plural Comandos)
-Vanguard = Vanguarda: quando for a classe avançada do Soldado (plural Vanguardas)
-Smuggler = Contrabandista
-Gunslinger = Pistoleiro: classe avançada do Contrabandista (plural Pistoleiros)
-Scoundrel = Canalha: classe avançada do Contrabandista (plural Canalhas)
+Jedi Knight = Cavaleiro Jedi ou Cavaleira Jedi: classe
+Jedi Knights = Cavaleiros Jedi ou Cavaleiras Jedi
+Guardian = Guardião ou Guardiã: classe avançada do Cavaleiro Jedi; quem guarda ou protege algo também é guardião
+Guardians = Guardiões ou Guardiãs
+Sentinel = Sentinela: classe avançada do Cavaleiro Jedi
+Sentinels = Sentinelas
+Jedi Consular = Consular Jedi: classe
+Jedi Consulars = Consulares Jedi
+Sage = Sábio ou Sábia: classe avançada do Consular Jedi
+Sages = Sábios ou Sábias
+Shadow = Sombra ou Shadow of Revan: classe avançada do Consular Jedi; sombra comum (escuridão, silhueta) também é sombra. Só o nome da expansão Shadow of Revan fica em inglês
+Shadows = Sombras
+Trooper = Soldado ou Soldada: classe; também em nomes compostos (Imperial Trooper = Soldado Imperial, Shock Trooper = Soldado de Choque)
+Troopers = Soldados ou Soldadas ou Tropas
+Skytrooper = Soldado Alado: droide de Zakuul que voa
+Skytroopers = Soldados Alados
+Commando = Comando: classe avançada do Soldado
+Commandos = Comandos
+Vanguard = Vanguarda: classe avançada do Soldado
+Vanguards = Vanguardas
+Smuggler = Contrabandista: classe
+Smugglers = Contrabandistas
+Gunslinger = Pistoleiro ou Pistoleira: classe avançada do Contrabandista
+Gunslingers = Pistoleiros ou Pistoleiras
+Scoundrel = Canalha: classe avançada do Contrabandista
+Scoundrels = Canalhas
 # --- Imperio ---
-Sith Warrior = Guerreiro Sith
-Juggernaut = Juggernaut: manter o nome original (classe avançada do Guerreiro Sith)
-Marauder = Devastador: quando for a classe Marauder (jogador, habilidades, mestres de classe, missoes de classe), use Devastador e nunca Saqueador; plural Devastadores. Saqueador so para saqueadores comuns (pessoas ou criaturas que saqueiam), sem relacao com a classe
-Sith Inquisitor = Inquisidor Sith
-Sorcerer = Feiticeiro: classe avançada do Inquisidor Sith (plural Feiticeiros; feminino Feiticeira)
-Assassin = Assassino: classe avançada do Inquisidor Sith (plural Assassinos); assassino comum continua assassino
-Bounty Hunter = Caçador de Recompensas
-Mercenary = Mercenário: classe avançada do Caçador de Recompensas (plural Mercenários); mercenário comum continua mercenário
-Powertech = Powertech: manter o nome original (classe avançada do Caçador de Recompensas)
-Imperial Agent = Agente Imperial
-Sniper = Atirador de Elite: classe avançada do Agente Imperial (plural Atiradores de Elite)
-Operative = Operativo: classe avançada do Agente Imperial (plural Operativos)
+Sith Warrior = Guerreiro Sith ou Guerreira Sith: classe
+Sith Warriors = Guerreiros Sith ou Guerreiras Sith
+Juggernaut = Juggernaut: classe avançada do Guerreiro Sith, não traduzir
+Marauder = Devastador ou Devastadora: classe avançada do Guerreiro Sith. Nunca usar Saqueador para a classe
+Marauders = Devastadores ou Devastadoras
+Sith Inquisitor = Inquisidor Sith ou Inquisidora Sith: classe
+Sith Inquisitors = Inquisidores Sith ou Inquisidoras Sith
+Sorcerer = Feiticeiro ou Feiticeira: classe avançada do Inquisidor Sith
+Sorcerers = Feiticeiros ou Feiticeiras
+Assassin = Assassino ou Assassina: classe avançada do Inquisidor Sith; assassino comum também é assassino
+Assassins = Assassinos ou Assassinas
+Bounty Hunter = Caçador de Recompensas ou Caçadora de Recompensas: classe
+Bounty Hunters = Caçadores de Recompensas ou Caçadoras de Recompensas
+bounty hunter = caçador de recompensas ou caçadora de recompensas
+bounty hunters = caçadores de recompensas ou caçadoras de recompensas
+Mercenary = Mercenário ou Mercenária: classe avançada do Caçador de Recompensas; mercenário comum também é mercenário
+Mercenaries = Mercenários ou Mercenárias
+Powertech = Powertech: classe avançada do Caçador de Recompensas, não traduzir
+Imperial Agent = Agente Imperial: classe
+Imperial Agents = Agentes Imperiais
+Sniper = Atirador de Elite ou Atiradora de Elite: classe avançada do Agente Imperial
+Snipers = Atiradores de Elite ou Atiradoras de Elite
+Operative = Operativo ou Operativa: classe avançada do Agente Imperial
+Operatives = Operativos ou Operativas
